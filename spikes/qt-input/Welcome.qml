@@ -50,10 +50,16 @@ FocusScope {
                 Rectangle { required property int index; width: index === welcome.step ? 22 : 8; height: 8; radius: 4; color: index === welcome.step ? welcome.tones.accent : welcome.tones.border }
             }
         }
-        Column {
-            width: parent.width; spacing: Design.spaceS
-            Text { objectName: "welcomeTitle"; text: welcome.titles[welcome.step]; color: welcome.tones.foreground; font.pixelSize: Design.textDisplay; font.weight: Font.DemiBold }
-            Text { width: parent.width; text: welcome.subtitles[welcome.step]; wrapMode: Text.Wrap; color: welcome.tones.muted; font.pixelSize: Design.textControl; lineHeight: 1.15 }
+        Item {
+            width: parent.width; height: heading.height
+            Column {
+                id: heading
+                width: parent.width - 64; spacing: Design.spaceS
+                Text { objectName: "welcomeTitle"; text: welcome.titles[welcome.step]; color: welcome.tones.foreground; font.pixelSize: Design.textDisplay; font.weight: Font.DemiBold }
+                Text { width: parent.width; text: welcome.subtitles[welcome.step]; wrapMode: Text.Wrap; color: welcome.tones.muted; font.pixelSize: Design.textControl; lineHeight: 1.15 }
+            }
+            // Band's icon, beside the heading so no step gains height.
+            Image { objectName: "welcomeIcon"; anchors.right: parent.right; y: 2; width: 44; height: 44; source: "qrc:/band-icon.png"; sourceSize: Qt.size(256, 256); smooth: true; mipmap: true }
         }
 
         // Step 1: the window's own view choices and the colors picker.

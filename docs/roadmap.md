@@ -82,7 +82,8 @@ installed from a release artifact on a machine without Python.
    runtime inside it, or a Linux tar.gz using the system Qt with
    `band --install-desktop-entry` (optionally through Distrobox). The rename to Band landed with it. Preview
    staging, activation and inventory tooling are removed. Flatpak or AppImage,
-   an app icon, signing and notarization come later. See [packaging](packaging.md).
+   signing and notarization come later; the app icon followed on 2026-11-14.
+   See [packaging](packaging.md).
 6. [x] **macOS CI** (first green run 2026-10-31). `.github/workflows/macos.yml`
    (checkout and the Ghostty clone use the `SSH_PRIVATE_KEY` secret): `just check`,
    offscreen Qt client tests and `just package` on Apple Silicon, with `Band.app`

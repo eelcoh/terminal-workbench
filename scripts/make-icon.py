@@ -4,9 +4,10 @@
 The icon is the strip: panes side by side that run on past both edges, the
 focused one in the brand color with a prompt in it.
 
-    make-icon.py            write native/linux/band.svg and, on macOS,
+    make-icon.py            write native/linux/band.svg, the client's
+                            spikes/qt-input/band-icon.png and, on macOS,
                             native/macos/Band.icns (through iconutil)
-    make-icon.py --check    fail when native/linux/band.svg is out of date
+    make-icon.py --check    fail when the SVG or the client's PNG is out of date
     make-icon.py --png N F  write an N x N preview PNG to F
 
 Only the standard library: the PNGs are rasterized here, each size on its own
@@ -24,6 +25,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 SVG = ROOT / 'native/linux/band.svg'
 ICNS = ROOT / 'native/macos/Band.icns'
+# The picture the client shows in About and the welcome: the bare tile.
+MARK, MARK_SIZE = ROOT / 'spikes/qt-input/band-icon.png', 256
 
 # The tile is 112 units square. Colors: the window, a resting pane, the brand.
 GROUND, PANE, BRAND = '#17171d', '#3a3a46', '#e9b66a'
@@ -112,6 +115,26 @@ def png(size, inset=0.0):
             + chunk(b'IDAT', zlib.compress(pixels, 9)) + chunk(b'IEND', b''))
 
 
+def pixels(data):
+    """The filtered pixel bytes of a PNG written by png()."""
+    packed, at = b'', 8
+    while at < len(data):
+        length, kind = struct.unpack('>I4s', data[at:at + 8])
+        if kind == b'IDAT':
+            packed += data[at + 8:at + 8 + length]
+        at += length + 12
+    return zlib.decompress(packed)
+
+
+def mark_is_current():
+    """Compare pixels, not bytes: zlib builds compress differently, and a
+    rounding step of one is not a different picture."""
+    if not MARK.exists():
+        return False
+    have, want = pixels(MARK.read_bytes()), b''.join(b'\0' + row for row in raster(MARK_SIZE, 0.0))
+    return len(have) == len(want) and all(abs(a - b) <= 1 for a, b in zip(have, want))
+
+
 def icns():
     """macOS: the tile on Apple's icon grid (824 of 1024), every size iconutil wants."""
     with tempfile.TemporaryDirectory(prefix='band-icon-') as directory:
@@ -132,7 +155,9 @@ def main():
     if arguments == ['--check']:
         if not SVG.exists() or SVG.read_text() != svg():
             sys.exit(f'{SVG.relative_to(ROOT)} is out of date; run scripts/make-icon.py')
-        print('PASS: the Linux icon matches scripts/make-icon.py')
+        if not mark_is_current():
+            sys.exit(f'{MARK.relative_to(ROOT)} is out of date; run scripts/make-icon.py')
+        print('PASS: the Linux icon and the client\'s picture match scripts/make-icon.py')
         return
     if len(arguments) == 3 and arguments[0] == '--png':
         Path(arguments[2]).write_bytes(png(int(arguments[1]), inset=100 / 1024))
@@ -141,6 +166,8 @@ def main():
         sys.exit(__doc__)
     SVG.write_text(svg())
     print(f'wrote {SVG.relative_to(ROOT)}')
+    MARK.write_bytes(png(MARK_SIZE))
+    print(f'wrote {MARK.relative_to(ROOT)}')
     if sys.platform == 'darwin' and shutil.which('iconutil'):
         icns()
         print(f'wrote {ICNS.relative_to(ROOT)}')

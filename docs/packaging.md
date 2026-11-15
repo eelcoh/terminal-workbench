@@ -114,9 +114,11 @@ keep that install until they exit. See [install updates](install-updates.md).
 The icon is the strip: panes side by side that run on past both edges, the
 focused one in Band's amber with a prompt in it. `scripts/make-icon.py` draws
 it from one list of shapes with the standard library only and writes
-`native/linux/band.svg` and, on macOS, `native/macos/Band.icns` (through
-`iconutil`); both files are checked in, and `just check` fails when the SVG
-no longer matches the script. After changing the shapes, run the script on a
+`native/linux/band.svg`, `spikes/qt-input/band-icon.png` (the picture the
+client shows in About and the welcome) and, on macOS,
+`native/macos/Band.icns` (through `iconutil`); all three are checked in, and
+`just check` fails when the SVG or the client's picture no longer matches the
+script. After changing the shapes, run the script on a
 Mac so the `.icns` follows.
 
 - macOS: the package copies `Band.icns` into the bundle and names it in
