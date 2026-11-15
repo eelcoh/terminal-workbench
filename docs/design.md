@@ -338,6 +338,36 @@ New icons: "search" and "filter" (SF Symbols `magnifyingglass` and
 in a running window. The Linux UI test was adapted to the menus but has not
 been run.
 
+### The AppKit trial (2026-11-15)
+
+Herdr's native Mac app raised the question of what AppKit would give Band
+beside Qt. `just appkit-trial` builds and opens a time-boxed answer,
+`native/macos/appkit-spike/main.mm` (about 560 lines of Objective-C++, no
+dependency beyond the Command Line Tools): a native window with a unified
+toolbar, a source-list sidebar and a sideways-scrolling strip of pane cards.
+Its terminals are real. Each pane starts a disposable `band-session` runtime,
+attaches over the session socket with the existing frames, parses with
+libghostty-vt and draws the grid with Core Text; keys go through
+libghostty-vt's encoder. The runtime, the protocol and the VT library needed
+no change, which is the first finding: the client boundary holds for a second
+client.
+
+Checked from the trial's own snapshot (`--snapshot FILE`, which also types a
+command through the key path): the shells' prompts, typed input and its
+output, colors, bold, UTF-8 and line wrap, the grid following the view's
+size, the focused card's outline, and that quitting stops the runtimes and
+removes their sockets. The snapshot cannot show the sidebar's material or the
+toolbar; those, scrolling and resizing by hand are for the owner to look at.
+
+Not in the trial, so proven by nothing here: input methods (dead keys and
+CJK need `NSTextInputClient`), selection, clipboard, mouse reporting,
+scrollback, search, themes, config, the session service with saved
+workspaces, agent state, accessibility of terminal content, and performance
+under heavy output (every refresh redraws the whole grid). Those are most of
+what the Qt client's 8,000 lines do. A native Mac client would also mean a
+second client beside the Qt one that Linux keeps, each feature built twice.
+The trial is not built by `just check` or the package and ships nowhere.
+
 ## Still to do in stage 1
 
 - The owner's look at the changes since 2026-11-13 in a running window (the

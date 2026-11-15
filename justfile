@@ -68,6 +68,14 @@ toolkit-client: runtime-build
 package-tools-test:
     python3 tests/macos_packaging_tools_test.py
 
+# macOS: the AppKit trial, a native window whose panes attach to disposable
+# runtimes (docs/design.md). Not a client; it stops its shells on quit.
+appkit-trial *args:
+    cargo build --locked --bin band-session
+    mkdir -p .local/build/appkit-spike
+    clang++ -std=c++20 -fobjc-arc -O2 -Wall -Wno-unused-function -I .local/runtime-vt/include native/macos/appkit-spike/main.mm .local/runtime-vt/lib/libghostty-vt.a -framework AppKit -framework CoreText -framework QuartzCore -o .local/build/appkit-spike/band-appkit-spike
+    .local/build/appkit-spike/band-appkit-spike target/debug/band-session {{args}}
+
 # Release artifact for this platform in dist/ (Band.app zip or Linux tar.gz).
 package:
     python3 scripts/package.py
