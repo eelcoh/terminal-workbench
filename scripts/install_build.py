@@ -9,6 +9,7 @@ signed app), or by default the newest green CI build, fetched with `gh`. Develop
 import argparse
 import json
 import platform
+import os
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,14 @@ def install_macos(download, dest):
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     subprocess.run(('xattr', '-dr', 'com.apple.quarantine', str(target)), check=True)
+    # The archive keeps the bundle's old modification time, and Finder and the
+    # Dock then show the icon they cached for that time (a blank one, from a
+    # build before Band had an icon). A new time and a fresh registration make
+    # them read this bundle's.
+    os.utime(target)
+    register = Path('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
+    if register.exists():
+        subprocess.run((str(register), '-f', str(target)), check=False)
     print(f'installed {target}')
 
 
