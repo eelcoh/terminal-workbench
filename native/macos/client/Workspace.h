@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import "Pane.h"
 #import "PaneCard.h"
 
 // A workspace: its name, its panes as the catalog names them, and their cards
@@ -7,7 +8,7 @@
 @property NSString *name;
 // The workspace's colors: its own choice, or config.conf's terminal theme.
 @property BandTheme theme;
-@property NSMutableArray<NSDictionary *> *panes;   // name, socket (absent: a disposable runtime)
+@property NSMutableArray<Pane *> *panes;
 @property NSMutableArray<PaneCard *> *cards;
 @end
 

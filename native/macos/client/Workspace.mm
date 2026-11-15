@@ -50,8 +50,14 @@ NSArray<Workspace *> *BandSavedWorkspaces(NSString *state, NSString **error) {
         for (NSDictionary *terminal in entry[@"terminals"]) {
             NSString *identity = terminal[@"id"], *name = terminal[@"name"];
             if (![identity isKindOfClass:NSString.class]) continue;
-            [workspace.panes addObject:@{@"name": [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal",
-                @"socket": [state stringByAppendingPathComponent:[identity stringByAppendingPathExtension:@"sock"]]}];
+            Pane *pane = [Pane new];
+            pane.savedName = [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal";
+            pane.socket = [state stringByAppendingPathComponent:[identity stringByAppendingPathExtension:@"sock"]];
+            NSDictionary *app = terminal[@"app"];
+            if ([app isKindOfClass:NSDictionary.class] && [app[@"id"] isKindOfClass:NSString.class]) pane.appId = app[@"id"];
+            // Following a runtime's facts attaches nothing: every pane is described, in every workspace.
+            [pane watch];
+            [workspace.panes addObject:pane];
         }
         [workspaces addObject:workspace];
     }

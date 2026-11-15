@@ -39,8 +39,8 @@
     _document.frame = NSMakeRect(0, 0, MAX(visible.width, x), visible.height);
 }
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
-- (PaneCard *)cardFor:(NSDictionary *)pane {
-    PaneCard *card = [[PaneCard alloc] initWithName:pane[@"name"] socket:pane[@"socket"]];
+- (PaneCard *)cardFor:(Pane *)pane {
+    PaneCard *card = [[PaneCard alloc] initWithPane:pane];
     card.theme = self.workspaces[_current].theme;
     card.terminal.owner = self;
     return card;
@@ -53,7 +53,7 @@
     Workspace *workspace = self.workspaces[index];
     if (!workspace.cards) {
         workspace.cards = [NSMutableArray new];
-        for (NSDictionary *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane]];
+        for (Pane *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane]];
     }
     for (PaneCard *card in workspace.cards) [_document addSubview:card];
     // The ground under the cards is a step from the workspace's background
@@ -70,7 +70,7 @@
 - (void)addPane {
     if (_current < 0) return;
     Workspace *workspace = self.workspaces[_current];
-    NSDictionary *pane = @{@"name": @"zsh"};
+    Pane *pane = [Pane new];
     [workspace.panes addObject:pane];
     PaneCard *card = [self cardFor:pane];
     [workspace.cards addObject:card]; [_document addSubview:card];

@@ -35,7 +35,7 @@
         Workspace *workspace = [Workspace new];
         workspace.name = @"Tools";
         workspace.theme = BandCurrentSettings.theme;
-        workspace.panes = [@[@{@"name": @"zsh"}, @{@"name": @"zsh"}, @{@"name": @"zsh"}] mutableCopy];
+        workspace.panes = [@[[Pane new], [Pane new], [Pane new]] mutableCopy];
         workspaces = @[workspace];
     }
 
@@ -76,6 +76,7 @@
 // pasteboard of its own (not the user's clipboard) and composed text, on a
 // disposable /bin/sh. It never runs against saved workspaces.
 - (TerminalView *)testTerminal { return _strip.workspaces.firstObject.cards.firstObject.terminal; }
+- (Pane *)testPane { return _strip.workspaces.firstObject.panes.firstObject; }
 - (NSInteger)rowMatching:(BOOL (^)(NSString *row))match {
     NSArray<NSString *> *rows = self.testTerminal.screenRows;
     for (NSUInteger i = 0; i < rows.count; ++i) if (match(rows[i])) return i;
@@ -83,7 +84,7 @@
 }
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
-    else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste and text input in the Mac client\n");
+    else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste, text input and the runtime's facts (program, folder) in the Mac client\n");
     if (self.snapshot) [self writeSnapshot];
     [self applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
     exit(failure ? 1 : 0);
@@ -131,8 +132,15 @@
             [board releaseGlobally];
             [terminal insertText:@" composed" replacementRange:NSMakeRange(NSNotFound, 0)];
             [weak wait:@"the pasted and composed text" until:^BOOL { return [weak rowMatching:^BOOL(NSString *line) { return [line hasSuffix:@"$ alpha-beta composed"]; }] >= 0; } then:^{
-                [terminal doubleClickColumn:2 row:int(row)];
-                [weak finishSelfTest:nil];
+                // The runtime's facts: the shell and its folder, then the folder after a cd.
+                Pane *pane = weak.testPane;
+                [weak wait:@"the runtime's facts (the program and its folder)" until:^BOOL { return [pane.name isEqualToString:@"sh"] && [pane.place isEqualToString:@"~"]; } then:^{
+                    [weak typeSample:@"\x15" @"cd /usr/share\r"];
+                    [weak wait:@"the folder after cd" until:^BOOL { return [pane.place isEqualToString:@"/usr/share"] && [pane.shortPlace isEqualToString:@"/usr/share"]; } then:^{
+                        [terminal doubleClickColumn:2 row:int(row)];
+                        [weak finishSelfTest:nil];
+                    }];
+                }];
             }];
         }];
     }];
@@ -154,13 +162,16 @@
     item.target = self; item.action = @selector(newPane:);
     return item;
 }
+// Keys as the keyboard would send them; a control character is Control with its letter.
 - (void)typeSample:(NSString *)text {
     TerminalView *terminal = self.testTerminal;
     for (NSUInteger i = 0; i < text.length; ++i) {
         NSString *character = [text substringWithRange:NSMakeRange(i, 1)];
         const unichar c = [character characterAtIndex:0];
-        [terminal keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:_window.windowNumber context:nil
-            characters:character charactersIgnoringModifiers:character isARepeat:NO keyCode:c == '\r' ? 36 : c == ' ' ? 49 : 0xFFFF]];
+        const BOOL control = c < 0x20 && c != '\r';
+        NSString *plain = control ? [NSString stringWithFormat:@"%c", 'a' + c - 1] : character;
+        [terminal keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:control ? NSEventModifierFlagControl : 0 timestamp:0 windowNumber:_window.windowNumber context:nil
+            characters:character charactersIgnoringModifiers:plain isARepeat:NO keyCode:c == '\r' ? 36 : c == ' ' ? 49 : 0xFFFF]];
     }
 }
 - (void)writeSnapshot {

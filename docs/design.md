@@ -423,6 +423,19 @@ configured font) and the first saved workspace (its own Cathode Amber), and
 in the self-test (a theme text, and a config's theme and font through the
 bridge). Not seen: a light theme, and the sidebar beside a themed strip.
 
+The client's third step (2026-11-15): pane identity. A `Pane` follows its
+runtime's context (`CTX2`) and agent (`WAT4`) subscriptions on the control
+endpoint and presents them as the Qt client does: the program leads, the
+place follows (repository and branch in the header, the repository or
+outside one the folder in the sidebar), a dot marks uncommitted changes, and
+an agent's state stands at the header's right. The self-test waits for the
+shell's name and folder and for the folder after a `cd`. The owner looked
+at it on their own workspaces, sidebar included: it looks good.
+
+The sidebar stays the system's own while the panes take their theme (owner,
+2026-11-15): no tint, no theme colors in the source list. An agent's state
+there uses the system's orange and green.
+
 Still not in the trial, so proven by nothing here: mouse reporting to
 programs, search, themes and per-terminal colors, config, creating, moving
 or closing anything, recovering stopped shells, agent state, pane names

@@ -17,6 +17,12 @@
     NSScrollView *scroll = [NSScrollView new];
     scroll.documentView = _table; scroll.drawsBackground = NO; scroll.hasVerticalScroller = YES; scroll.autohidesScrollers = YES;
     self.view = scroll;
+    // A changed fact redraws the list; a burst of them (a shell starting) once.
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(factsChanged) name:PaneFactsChanged object:nil];
+}
+- (void)factsChanged {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reload) object:nil];
+    [self performSelector:@selector(reload) withObject:nil afterDelay:0.05];
 }
 - (void)reload {
     _reloading = YES;
@@ -36,18 +42,32 @@
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _rowKeys.size(); }
 - (BOOL)tableView:(NSTableView *)table isGroupRow:(NSInteger)row { return _rowKeys[row].second < 0; }
 - (BOOL)tableView:(NSTableView *)table shouldSelectRow:(NSInteger)row { return _rowKeys[row].second >= 0; }
+// A pane's row, as in the Qt client's sidebar: kind, program, changes, then
+// the repository or outside one the folder, fainter. An agent's icon carries
+// its state: needs input, ready, or working.
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
     const auto key = _rowKeys[row];
     Workspace *workspace = self.strip.workspaces[key.first];
     NSTableCellView *cell = [NSTableCellView new];
-    NSTextField *label = [NSTextField labelWithString:key.second < 0 ? workspace.name : workspace.panes[key.second][@"name"]];
+    NSTextField *label = [NSTextField labelWithString:@""];
     label.translatesAutoresizingMaskIntoConstraints = NO; label.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:label]; cell.textField = label;
     if (key.second < 0) {
+        label.stringValue = workspace.name;
         [NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2], [label.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
         return cell;
     }
-    NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"terminal" accessibilityDescription:nil]];
+    Pane *pane = workspace.panes[key.second];
+    NSString *name = pane.name, *place = pane.shortPlace;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:name];
+    if (pane.dirty) [text appendAttributedString:[[NSAttributedString alloc] initWithString:@"  \u25cf" attributes:@{NSFontAttributeName: [NSFont systemFontOfSize:7], NSForegroundColorAttributeName: NSColor.secondaryLabelColor, NSBaselineOffsetAttributeName: @2}]];
+    if (place.length && ![place isEqualToString:name]) [text appendAttributedString:[[NSAttributedString alloc] initWithString:[@"  " stringByAppendingString:place] attributes:@{NSForegroundColorAttributeName: NSColor.tertiaryLabelColor}]];
+    label.attributedStringValue = text;
+    NSArray<NSString *> *details = [@[name, pane.place, pane.state, pane.dirty ? @"uncommitted changes" : @""] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]];
+    cell.toolTip = [details componentsJoinedByString:@" · "];
+    NSImageView *icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:pane.symbol accessibilityDescription:pane.kind]];
+    if (pane.needsInput) icon.contentTintColor = NSColor.systemOrangeColor;
+    else if ([pane.state isEqualToString:@"Ready"]) icon.contentTintColor = NSColor.systemGreenColor;
     icon.translatesAutoresizingMaskIntoConstraints = NO;
     [cell addSubview:icon]; cell.imageView = icon;
     [NSLayoutConstraint activateConstraints:@[

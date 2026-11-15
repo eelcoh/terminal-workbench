@@ -46,6 +46,15 @@ Steps, in order:
    of its own (it only reads what the Qt client saved).
 3. [ ] Pane identity from the runtime: the running program, folder,
    repository and branch, uncommitted changes, agent state.
+   *Done (2026-11-15):* every pane follows its runtime's `CTX2` and `WAT4`
+   subscriptions (no attachment needed, so panes another window has are
+   described too). The pane header shows kind, program, place and changes,
+   with an agent's state at the right; the sidebar shows program, changes
+   and the repository or folder, the icon tinted for an agent that needs
+   input or is ready. *Open:* an app pane shows its ID, not its name, and a
+   host pane is not recognised (both need the app and host definitions,
+   step 5); no fallback to `WAT3`/`CTX1` for older runtimes; an agent's
+   state is untested against a real agent.
 4. [ ] Management through the session service: new, close and move for
    panes and workspaces, and starting stopped shells.
 5. [ ] By order of use: shortcuts and Commands, search, mouse reporting,
