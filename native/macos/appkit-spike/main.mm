@@ -7,9 +7,9 @@
 // attaches over the session socket, parses with libghostty-vt and draws the
 // grid with Core Text.
 //
-// What it leaves out, and so proves nothing about: IME, selection, clipboard,
-// mouse reporting, scrollback, search, themes, config, the session service and
-// saved workspaces, accessibility of terminal content, and Linux.
+// What it leaves out, and so proves nothing about: mouse reporting, search,
+// themes, config, creating or closing anything, agent state, accessibility of
+// terminal content, and Linux.
 //
 //   band-appkit-spike RUNTIME [--state DIR] [--snapshot FILE]
 //
@@ -34,11 +34,12 @@ template <typename T> static T sized() { T value{}; value.size = sizeof(T); retu
 
 struct Cell {
     GhosttyColorRgb fg, bg;
-    bool bold = false, italic = false, underline = false;
+    bool bold = false, italic = false, underline = false, selected = false;
     int wide = 0;
     std::string text;
 };
 
+static const GhosttyColorRgb kSelection{0x3a, 0x4c, 0x6b};
 static const GhosttyColorRgb kBackground{0x1e, 0x21, 0x26}, kForeground{0xd8, 0xdb, 0xe2}, kCursor{0xa8, 0xc7, 0xfa};
 static NSColor *color(GhosttyColorRgb c, CGFloat alpha = 1) { return [NSColor colorWithSRGBRed:c.r / 255.0 green:c.g / 255.0 blue:c.b / 255.0 alpha:alpha]; }
 static bool same(GhosttyColorRgb a, GhosttyColorRgb b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
@@ -51,15 +52,26 @@ static NSString *gRuntime;
 @end
 
 // One terminal: a runtime of its own, the socket, the VT state and the drawing.
-@interface TerminalView : NSView
+@interface TerminalView : NSView <NSTextInputClient>
 @property(weak) id<TerminalOwner> owner;
 @property(readonly) NSString *socketPath;
 // socket nil: start a disposable runtime of its own, stopped by -stop.
 - (instancetype)initWithSocket:(NSString *)socket;
 - (void)stop;
+// For the snapshot run: a double click on a cell, and copy and paste through
+// a pasteboard of the caller's choice.
+- (void)doubleClickColumn:(int)column row:(int)row;
+- (void)copyTo:(NSPasteboard *)pasteboard;
+- (void)pasteFrom:(NSPasteboard *)pasteboard;
 @end
 
 @implementation TerminalView {
+    GhosttySelectionGesture _gesture;
+    GhosttySelectionGestureEvent _press, _drag, _release;
+    BOOL _dragging;
+    CGFloat _scrollRows;
+    NSString *_marked;
+    NSEvent *_keyEvent;
     GhosttyTerminal _terminal;
     GhosttyRenderState _render;
     GhosttyRenderStateRowIterator _rows;
@@ -103,6 +115,10 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_render_state_row_cells_new(nullptr, &_cells);
     ghostty_key_encoder_new(nullptr, &_encoder);
     ghostty_key_event_new(nullptr, &_event);
+    ghostty_selection_gesture_event_new(nullptr, &_press, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
+    ghostty_selection_gesture_event_new(nullptr, &_drag, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
+    ghostty_selection_gesture_event_new(nullptr, &_release, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
+    ghostty_selection_gesture_new(nullptr, &_gesture);
     [self configureTerminal];
     if (socket) { _socketPath = socket; [self connectAfter:95]; }
     else [self startRuntime];
@@ -171,7 +187,10 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     _snapshot.clear();
     if (result != GHOSTTY_SUCCESS) { ghostty_terminal_free(next); return NO; }
     ghostty_render_state_row_cells_free(_cells); ghostty_render_state_row_iterator_free(_rows); ghostty_render_state_free(_render);
+    // The gesture belongs to the terminal it selected in.
+    ghostty_selection_gesture_free(_gesture, _terminal); _dragging = NO;
     ghostty_terminal_free(_terminal); _terminal = next;
+    ghostty_selection_gesture_new(nullptr, &_gesture);
     ghostty_render_state_new(nullptr, &_render);
     ghostty_render_state_row_iterator_new(nullptr, &_rows);
     ghostty_render_state_row_cells_new(nullptr, &_cells);
@@ -209,6 +228,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 
 - (void)send:(uint8_t)kind bytes:(const uint8_t *)bytes length:(size_t)length {
     if (_fd < 0) return;
+    if (getenv("BAND_TRIAL_DEBUG")) { fprintf(stderr, "send %d:", kind); for (size_t i = 0; i < length && i < 40; ++i) fprintf(stderr, " %02x", bytes[i]); fprintf(stderr, "\n"); }
     std::vector<uint8_t> frame{kind, uint8_t(length >> 24), uint8_t(length >> 16), uint8_t(length >> 8), uint8_t(length)};
     frame.insert(frame.end(), bytes, bytes + length);
     size_t done = 0;
@@ -241,6 +261,8 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
             auto style = sized<GhosttyStyle>();
             ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
             if (style.inverse) std::swap(cell.fg, cell.bg);
+            ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_SELECTED, &cell.selected);
+            if (cell.selected) cell.bg = kSelection;
             cell.bold = style.bold; cell.italic = style.italic; cell.underline = style.underline != 0;
             GhosttyCell raw = 0;
             ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
@@ -312,7 +334,12 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
             c = end;
         }
     }
-    if (_cursorVisible) {
+    if (_marked.length) {
+        // A composition in progress (a dead key, an input method), underlined at the cursor.
+        NSDictionary *attributes = @{NSFontAttributeName: (__bridge NSFont *)_font, NSForegroundColorAttributeName: color(kForeground),
+            NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle), NSBackgroundColorAttributeName: color(kBackground)};
+        [_marked drawAtPoint:NSMakePoint(8 + _cursorX * _cellWidth, 6 + _cursorY * _cellHeight) withAttributes:attributes];
+    } else if (_cursorVisible) {
         const NSRect caret = NSMakeRect(8 + _cursorX * _cellWidth, 6 + _cursorY * _cellHeight, _cellWidth, _cellHeight);
         if (focused) { [color(kCursor, 0.85) setFill]; NSRectFillUsingOperation(caret, NSCompositingOperationSourceOver); }
         else { [color(kCursor, 0.7) setStroke]; [NSBezierPath strokeRect:NSInsetRect(caret, 0.5, 0.5)]; }
@@ -322,7 +349,96 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)becomeFirstResponder { [self.owner terminalTookFocus:self]; self.needsDisplay = YES; return YES; }
 - (BOOL)resignFirstResponder { self.needsDisplay = YES; return YES; }
-- (void)mouseDown:(NSEvent *)event { [self.window makeFirstResponder:self]; }
+// Typing, pasting and new input return to the live screen and drop the selection.
+- (void)live {
+    GhosttyTerminalScrollViewport scroll{}; scroll.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM;
+    ghostty_terminal_scroll_viewport(_terminal, scroll);
+    ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    _scrollRows = 0;
+}
+
+// libghostty-vt owns anchors, click counting and word and line boundaries;
+// the view passes the pointer's cell.
+- (void)gesture:(GhosttySelectionGestureEvent)event at:(NSPoint)position time:(NSTimeInterval)time {
+    if (!_live || !_columns || !_lines) return;
+    GhosttyPoint point{}; point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
+    point.value.coordinate = {uint16_t(MAX(0, MIN(_columns - 1, int((position.x - 8) / _cellWidth)))), uint32_t(MAX(0, MIN(_lines - 1, int((position.y - 6) / _cellHeight))))};
+    auto ref = sized<GhosttyGridRef>();
+    if (ghostty_terminal_grid_ref(_terminal, point, &ref) != GHOSTTY_SUCCESS) return;
+    if (event == _press) {
+        const uint64_t now = uint64_t(time * 1e9), interval = uint64_t(NSEvent.doubleClickInterval * 1e9);
+        const double distance = 5;
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_TIME_NS, &now);
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_INTERVAL_NS, &interval);
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REPEAT_DISTANCE, &distance);
+    } else if (event == _drag) {
+        GhosttySelectionGestureGeometry geometry{uint16_t(_columns), uint32_t(MAX(1, _cellWidth)), 8, uint32_t(MAX(1, self.bounds.size.height))};
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry);
+    }
+    if (event != _release) {
+        GhosttySurfacePosition surface{position.x, position.y};
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &surface);
+    }
+    if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref) != GHOSTTY_SUCCESS) return;
+    auto selection = sized<GhosttySelection>();
+    if (ghostty_selection_gesture_event(_gesture, _terminal, event, &selection) != GHOSTTY_SUCCESS) return;
+    ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+    [self refresh];
+}
+- (void)mouseDown:(NSEvent *)event {
+    [self.window makeFirstResponder:self];
+    ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    _dragging = YES;
+    [self gesture:_press at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp];
+}
+- (void)mouseDragged:(NSEvent *)event { if (_dragging) [self gesture:_drag at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; }
+- (void)mouseUp:(NSEvent *)event { if (_dragging) { [self gesture:_release at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; _dragging = NO; } }
+- (void)doubleClickColumn:(int)column row:(int)row {
+    const NSPoint point = NSMakePoint(8 + (column + 0.5) * _cellWidth, 6 + (row + 0.5) * _cellHeight);
+    for (int click = 0; click < 2; ++click) { [self gesture:_press at:point time:1000 + click * 0.05]; [self gesture:_release at:point time:1000 + click * 0.05]; }
+}
+
+- (void)copyTo:(NSPasteboard *)pasteboard {
+    auto options = sized<GhosttyTerminalSelectionFormatOptions>();
+    options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN; options.unwrap = true; options.trim = true;
+    size_t length = 0;
+    const auto result = ghostty_terminal_selection_format_buf(_terminal, options, nullptr, 0, &length);
+    if ((result != GHOSTTY_OUT_OF_SPACE && result != GHOSTTY_SUCCESS) || !length || length > 1 << 20) return;
+    std::string bytes(length, 0);
+    if (ghostty_terminal_selection_format_buf(_terminal, options, reinterpret_cast<uint8_t *>(bytes.data()), length, &length) != GHOSTTY_SUCCESS) return;
+    NSString *text = [[NSString alloc] initWithBytes:bytes.data() length:length encoding:NSUTF8StringEncoding];
+    if (!text) return;
+    [pasteboard clearContents];
+    [pasteboard setString:text forType:NSPasteboardTypeString];
+}
+// libghostty-vt encodes the paste: bracketed when the program asked for it,
+// with unsafe control bytes replaced.
+- (void)pasteFrom:(NSPasteboard *)pasteboard {
+    NSString *string = [pasteboard stringForType:NSPasteboardTypeString];
+    if (!_live || !string.length) return;
+    std::string text = string.UTF8String;
+    if (text.size() > 65000) return;
+    GhosttyTerminalModeConfig bracketed{}; bracketed.mode = GHOSTTY_MODE_BRACKETED_PASTE;
+    ghostty_terminal_get(_terminal, GHOSTTY_TERMINAL_DATA_MODE, &bracketed);
+    std::string output(text.size() * 2 + 12, 0); size_t written = 0;
+    if (ghostty_paste_encode(text.data(), text.size(), bracketed.value, output.data(), output.size(), &written) != GHOSTTY_SUCCESS) return;
+    [self live];
+    [self send:16 bytes:reinterpret_cast<const uint8_t *>(output.data()) length:written];
+}
+- (void)copy:(id)sender { [self copyTo:NSPasteboard.generalPasteboard]; }
+- (void)paste:(id)sender { [self pasteFrom:NSPasteboard.generalPasteboard]; }
+
+// Vertical scrolling moves through the scrollback; sideways scrolling is the strip's.
+- (void)scrollWheel:(NSEvent *)event {
+    if (!_live || fabs(event.scrollingDeltaX) > fabs(event.scrollingDeltaY)) { [super scrollWheel:event]; return; }
+    _scrollRows += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / _cellHeight : event.scrollingDeltaY * 3;
+    const int rows = int(_scrollRows);
+    if (!rows) return;
+    _scrollRows -= rows;
+    GhosttyTerminalScrollViewport scroll{}; scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA; scroll.value.delta = -rows;
+    ghostty_terminal_scroll_viewport(_terminal, scroll);
+    [self refresh];
+}
 
 static GhosttyKey keyFor(NSEvent *event) {
     switch (event.keyCode) {
@@ -350,24 +466,19 @@ static GhosttyKey keyFor(NSEvent *event) {
     return GHOSTTY_KEY_UNIDENTIFIED;
 }
 
-// Keys go straight to the encoder. No input method: composition (dead keys,
-// CJK) needs NSTextInputClient and is outside this trial.
-- (void)keyDown:(NSEvent *)event {
+static bool special(NSEvent *event) {
+    switch (event.keyCode) { case 36: case 76: case 51: case 48: case 53: case 123: case 124: case 125: case 126: case 115: case 119: case 116: case 121: case 117: return true; }
+    return false;
+}
+
+// One key through libghostty-vt's encoder, with the text it produced (if any).
+- (void)encode:(NSEvent *)event text:(std::string)text {
     const NSEventModifierFlags flags = event.modifierFlags;
-    if (flags & NSEventModifierFlagCommand) { [super keyDown:event]; return; }
     GhosttyMods mods = 0;
     if (flags & NSEventModifierFlagShift) mods |= GHOSTTY_MODS_SHIFT;
     if (flags & NSEventModifierFlagControl) mods |= GHOSTTY_MODS_CTRL;
     if (flags & NSEventModifierFlagOption) mods |= GHOSTTY_MODS_ALT;
     const GhosttyKey key = keyFor(event);
-    NSString *characters = (mods & GHOSTTY_MODS_CTRL) ? event.charactersIgnoringModifiers.lowercaseString : event.characters;
-    std::string text = characters.UTF8String ?: "";
-    // Function and arrow keys arrive as private-use characters, control keys
-    // as control bytes: the encoder works those out from the key itself.
-    if (characters.length) {
-        const unichar first = [characters characterAtIndex:0];
-        if ((first >= 0xF700 && first <= 0xF8FF) || first < 0x20 || first == 0x7f) text.clear();
-    }
     if (text.empty() && key == GHOSTTY_KEY_UNIDENTIFIED) return;
     ghostty_key_encoder_setopt_from_terminal(_encoder, _terminal);
     ghostty_key_event_set_key(_event, key);
@@ -377,8 +488,48 @@ static GhosttyKey keyFor(NSEvent *event) {
     ghostty_key_event_set_unshifted_codepoint(_event, key >= GHOSTTY_KEY_A && key < GHOSTTY_KEY_A + 26 ? uint32_t('a' + key - GHOSTTY_KEY_A) : 0);
     ghostty_key_event_set_utf8(_event, text.empty() ? nullptr : text.data(), text.size());
     char output[4096]; size_t written = 0;
-    if (ghostty_key_encoder_encode(_encoder, _event, output, sizeof(output), &written) == GHOSTTY_SUCCESS && written)
+    if (ghostty_key_encoder_encode(_encoder, _event, output, sizeof(output), &written) == GHOSTTY_SUCCESS && written) {
+        [self live];
         [self send:16 bytes:reinterpret_cast<const uint8_t *>(output) length:written];
+    }
+}
+
+// Control and editing keys go straight to the encoder. Everything else goes
+// through the system's text input, so dead keys and input methods compose:
+// the result comes back in -insertText:, a composition in -setMarkedText:.
+- (void)keyDown:(NSEvent *)event {
+    const NSEventModifierFlags flags = event.modifierFlags;
+    if (flags & NSEventModifierFlagCommand) { [super keyDown:event]; return; }
+    if (!_marked.length && (flags & NSEventModifierFlagControl)) { [self encode:event text:std::string(event.charactersIgnoringModifiers.lowercaseString.UTF8String ?: "")]; return; }
+    if (!_marked.length && special(event)) { [self encode:event text:""]; return; }
+    _keyEvent = event;
+    [self interpretKeyEvents:@[event]];
+    _keyEvent = nil;
+}
+- (void)insertText:(id)string replacementRange:(NSRange)range {
+    NSString *text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
+    _marked = nil;
+    if (_keyEvent) [self encode:_keyEvent text:std::string(text.UTF8String ?: "")];
+    else if (text.length) { std::string bytes = text.UTF8String; [self live]; [self send:16 bytes:reinterpret_cast<const uint8_t *>(bytes.data()) length:bytes.size()]; }
+    self.needsDisplay = YES;
+}
+// A key the text system turned into a command (not text): the encoder has it.
+- (void)doCommandBySelector:(SEL)selector { if (_keyEvent && !_marked.length) [self encode:_keyEvent text:""]; }
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selected replacementRange:(NSRange)range {
+    _marked = [string isKindOfClass:NSAttributedString.class] ? [string string] : [string copy];
+    self.needsDisplay = YES;
+}
+- (void)unmarkText { _marked = nil; self.needsDisplay = YES; }
+- (BOOL)hasMarkedText { return _marked.length > 0; }
+- (NSRange)markedRange { return _marked.length ? NSMakeRange(0, _marked.length) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return NSMakeRange(NSNotFound, 0); }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actual { return nil; }
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { return 0; }
+// Where the candidate window belongs: at the cursor.
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    const NSRect caret = NSMakeRect(8 + _cursorX * _cellWidth, 6 + _cursorY * _cellHeight, _cellWidth, _cellHeight);
+    return [self.window convertRectToScreen:[self convertRect:caret toView:nil]];
 }
 
 // Closing the socket detaches. Only a runtime this view started is stopped.
@@ -394,6 +545,8 @@ static GhosttyKey keyFor(NSEvent *event) {
 }
 
 - (void)dealloc {
+    ghostty_selection_gesture_event_free(_press); ghostty_selection_gesture_event_free(_drag); ghostty_selection_gesture_event_free(_release);
+    ghostty_selection_gesture_free(_gesture, _terminal);
     ghostty_key_event_free(_event); ghostty_key_encoder_free(_encoder);
     ghostty_render_state_row_cells_free(_cells); ghostty_render_state_row_iterator_free(_rows);
     ghostty_render_state_free(_render); ghostty_terminal_free(_terminal);
@@ -670,9 +823,12 @@ static NSArray<Workspace *> *savedWorkspaces(NSString *state, NSString **error) 
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *file = [[NSMenu alloc] initWithTitle:@"File"];
     [app addItemWithTitle:@"Quit Band AppKit Trial" action:@selector(terminate:) keyEquivalent:@"q"];
     [file addItemWithTitle:@"New Pane" action:@selector(newPane:) keyEquivalent:@"t"];
-    NSMenuItem *appItem = [NSMenuItem new], *fileItem = [NSMenuItem new];
-    appItem.submenu = app; fileItem.submenu = file;
-    [bar addItem:appItem]; [bar addItem:fileItem];
+    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    NSMenuItem *appItem = [NSMenuItem new], *fileItem = [NSMenuItem new], *editItem = [NSMenuItem new];
+    appItem.submenu = app; fileItem.submenu = file; editItem.submenu = edit;
+    [bar addItem:appItem]; [bar addItem:fileItem]; [bar addItem:editItem];
     NSApp.mainMenu = bar;
 
     NSArray<Workspace *> *workspaces = nil;
@@ -714,14 +870,32 @@ static NSArray<Workspace *> *savedWorkspaces(NSString *state, NSString **error) 
     _window.toolbar = toolbar;
     [_window setContentSize:NSMakeSize(1280, 800)];
     [_window center];
-    [_window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    // A snapshot run stays behind the other windows and takes no keys from
+    // whoever is typing elsewhere.
+    if (self.snapshot) [_window orderBack:nil];
+    else { [_window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
     [_strip showWorkspace:0];
     [_strip focusPane:0];
     if (self.snapshot) {
-        // With disposable shells the snapshot run also types a command through
-        // the key path. It never types into saved workspaces' shells.
-        if (!self.state) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self typeSample:@"echo typed-through-appkit && printf '\\033[1;32mgreen\\033[0m caf\\303\\251 \\342\\234\\223\\n'\r"]; });
+        // With disposable shells the snapshot run also exercises the input
+        // paths: keys, a double-click selection, copy and paste through a
+        // pasteboard of its own (not the user's clipboard), composed text, and
+        // the scrollback. It never types into saved workspaces' shells.
+        if (!self.state) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self typeSample:@"echo alpha-beta && printf '\\033[1;32mgreen\\033[0m caf\\303\\251 \\342\\234\\223\\n'\r"]; });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                TerminalView *terminal = self->_strip.workspaces.firstObject.cards.firstObject.terminal;
+                NSPasteboard *board = [NSPasteboard pasteboardWithUniqueName];
+                [terminal doubleClickColumn:2 row:[self outputRow]];
+                [terminal copyTo:board];
+                [terminal pasteFrom:board];
+                [board releaseGlobally];
+                [terminal insertText:@" é" replacementRange:NSMakeRange(NSNotFound, 0)];
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3.5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                [self->_strip.workspaces.firstObject.cards.firstObject.terminal doubleClickColumn:2 row:[self outputRow]];
+            });
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self writeSnapshot]; });
     }
 }
@@ -742,6 +916,10 @@ static NSArray<Workspace *> *savedWorkspaces(NSString *state, NSString **error) 
     item.target = self; item.action = @selector(newPane:);
     return item;
 }
+// The row of the sample's first output line: after the prompt's two lines and
+// the command's (which wraps in a narrow pane).
+- (int)outputRow { return 2 + (self.snapshotColumns < 78 ? 1 : 0); }
+- (int)snapshotColumns { return int((_strip.workspaces.firstObject.cards.firstObject.terminal.bounds.size.width - 16) / 7.8); }
 - (void)typeSample:(NSString *)text {
     TerminalView *terminal = _strip.workspaces.firstObject.cards.firstObject.terminal;
     for (NSUInteger i = 0; i < text.length; ++i) {
@@ -776,6 +954,9 @@ int main(int argc, const char *argv[]) {
             else if (!strcmp(argv[i], "--state")) delegate.state = [@(argv[i + 1]) stringByStandardizingPath];
             else { fprintf(stderr, "usage: band-appkit-spike RUNTIME [--state DIR] [--snapshot FILE]\n"); return 2; }
         }
+        // Terminal defaults (owner, 2026-11-15): a held key repeats; macOS's
+        // press-and-hold accent menu is off, as in Terminal.app.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         app.delegate = delegate;

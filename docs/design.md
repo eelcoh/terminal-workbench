@@ -374,14 +374,38 @@ their own workspaces (2026-11-15): attaching, typing and switching
 workspaces all went well. Pane names are the catalog's ("Shell 2"), not the
 running program, which the Qt client takes from the runtime's facts.
 
-Not in the trial, so proven by nothing here: input methods (dead keys and
-CJK need `NSTextInputClient`), selection, clipboard, mouse reporting,
-scrollback, search, themes, config, the session service with saved
-workspaces, agent state, accessibility of terminal content, and performance
-under heavy output (every refresh redraws the whole grid). Those are most of
-what the Qt client's 8,000 lines do. A native Mac client would also mean a
-second client beside the Qt one that Linux keeps, each feature built twice.
-The trial is not built by `just check` or the package and ships nowhere.
+Third step, the same day: the input a day's use needs.
+- Selection: the pointer's cell goes to libghostty-vt's selection gesture,
+  which owns anchors, double-click words and triple-click lines, as in the
+  Qt client; selected cells are drawn in a selection color.
+- Copy and paste (Command+C, Command+V, the Edit menu): the selection as
+  plain text, and paste through libghostty-vt's encoder (bracketed when the
+  program asked for it).
+- Text input through `NSTextInputClient`: control and editing keys go
+  straight to the key encoder, everything else through the system's text
+  input, so dead keys and input methods compose; a composition is drawn
+  underlined at the cursor.
+- Scrollback: vertical scrolling moves the viewport; sideways scrolling
+  stays the strip's. Typing returns to the live screen.
+- A held key repeats, the terminal default (owner, 2026-11-15): macOS's
+  press-and-hold accent menu is off for the trial, as the Qt client already
+  behaves; accents come from dead keys.
+
+Checked from the snapshot run, which stays behind other windows and uses a
+pasteboard of its own: a double click selects a word, copy and paste put it
+at the prompt, and composed text ("é") arrives through `insertText`. Not
+checked: a real dead key or input method, dragging a selection, the
+scrollback by trackpad, and paste from the general clipboard; those are for
+the owner's hands. The trial is about 960 lines now.
+
+Still not in the trial, so proven by nothing here: mouse reporting to
+programs, search, themes and per-terminal colors, config, creating, moving
+or closing anything, recovering stopped shells, agent state, pane names
+from the running program, accessibility of terminal content, and
+performance under heavy output (every refresh redraws the whole grid). A
+native Mac client would also mean a second client beside the Qt one that
+Linux keeps, each feature built twice. The trial is not built by
+`just check` or the package and ships nowhere.
 
 ## Still to do in stage 1
 
