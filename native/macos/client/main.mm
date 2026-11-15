@@ -4,6 +4,7 @@
 NSString *BandRuntimePath;
 NSString *BandDisposableShell;
 BandSettings BandCurrentSettings;
+int BandFontZoom;
 
 // Band's native macOS client, grown from the AppKit trial of 2026-11-15
 // (docs/design.md). It is not yet the installed app: the Qt client is, until

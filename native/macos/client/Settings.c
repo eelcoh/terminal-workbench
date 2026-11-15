@@ -12,11 +12,23 @@ static void convert(const Theme *theme, BandTheme *result)
 }
 static void fill(const PortableConfig *config, BandSettings *settings)
 {
+    memset(settings, 0, sizeof(*settings));
     Theme preset = theme_preset(false);
     convert(config->has_terminal ? &config->terminal : &preset, &settings->theme);
     settings->font_size = config->font.size;
     snprintf(settings->font_family, sizeof(settings->font_family), "%s", font_preferences_label(&config->font));
     settings->terminal_width = config->terminal_width;
+    for (int i = 0; i < COMMAND_COUNT; ++i) settings->shortcuts[i] = (BandChord){config->shortcuts.bindings[i].key, config->shortcuts.bindings[i].mods};
+}
+_Static_assert(COMMAND_COUNT <= BAND_COMMAND_MAX, "BAND_COMMAND_MAX is too small for the command list");
+int band_command_count(void) { return COMMAND_COUNT; }
+const char *band_command_id(int index) { return index >= 0 && index < COMMAND_COUNT ? command_ids[index] : ""; }
+const char *band_command_title(int index) { return index >= 0 && index < COMMAND_COUNT ? command_definitions[index].title : ""; }
+const char *band_command_detail(int index) { return index >= 0 && index < COMMAND_COUNT ? command_definitions[index].detail : ""; }
+int band_command_index(const char *id)
+{
+    for (int i = 0; i < COMMAND_COUNT; ++i) if (!strcmp(id, command_ids[i])) return i;
+    return -1;
 }
 void band_settings_defaults(BandSettings *settings)
 {

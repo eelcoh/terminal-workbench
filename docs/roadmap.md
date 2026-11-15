@@ -70,6 +70,19 @@ Steps, in order:
    Mac's usual keys for now).
 5. [ ] By order of use: shortcuts and Commands, search, mouse reporting,
    apps, hosts, Overview, settings, the welcome.
+   *Done (2026-11-15):* Band's command list and the owner's keys reach the
+   Mac client through the bridge. The menus (Band, File, Edit, View, Go)
+   carry the commands it runs with those keys, and Commands is a native
+   panel over the window (a search field, the commands with description
+   and keys). It runs: new terminal and workspace, previous and next
+   terminal and workspace, start a new shell, stop a terminal, a workspace
+   or all, copy, paste, the five width commands, the three text-size
+   commands and the next or previous agent needing input. *Open:* the other
+   twelve commands (Overview, Appearance, renaming, the workspace folder,
+   forwarding a key, the shortcut, help and text settings, search, apps,
+   hosts); the shortcut override file the Qt client's settings write; pane
+   widths and text size are not saved; search, mouse reporting, apps,
+   hosts, Overview, settings and the welcome.
 6. [ ] A `Band.app` without Qt, CI for it, accessibility of terminal
    content, and then the switch on the Mac.
 

@@ -3,6 +3,7 @@
 #import "StripController.h"
 #import "Workspace.h"
 #import "SessionService.h"
+#import "Commands.h"
 #import "Common.h"
 #include <unistd.h>
 
@@ -11,23 +12,154 @@
     StripController *_strip;
     SidebarController *_sidebar;
     SessionService *_service;
+    CommandPalette *_palette;
 }
-- (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    NSMenu *bar = [NSMenu new], *app = [NSMenu new], *file = [[NSMenu alloc] initWithTitle:@"File"];
+// The commands this client runs, by the ID both clients and config.conf use.
+// The rest of Band's list (Overview, Appearance, renaming, search, apps,
+// hosts, the settings windows) is not in the Mac client yet and is not offered.
+static NSArray<NSString *> *implementedCommands() {
+    return @[@"commands", @"terminal.new", @"workspace.new", @"terminal.previous", @"terminal.next", @"workspace.previous", @"workspace.next",
+        @"terminal.recover", @"terminal.stop", @"workspace.stop", @"session.stop", @"copy", @"paste",
+        @"terminal.width.cycle", @"terminal.width.full", @"terminal.width.third", @"terminal.width.half", @"terminal.width.two-thirds",
+        @"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset", @"agent.input.next", @"agent.input.previous"];
+}
+static BandChord chordFor(NSString *command) {
+    const int index = band_command_index(command.UTF8String);
+    return index < 0 ? BandChord{0, 0} : BandCurrentSettings.shortcuts[index];
+}
+// The menus carry Band's commands with the owner's keys from config.conf
+// ([shortcuts], [macos.shortcuts], modifiers), so a key is handled where the
+// Mac handles menu keys, before the terminal sees it.
+- (NSMenuItem *)item:(NSString *)command in:(NSMenu *)menu {
+    const int index = band_command_index(command.UTF8String);
+    NSEventModifierFlags modifiers = 0;
+    NSString *key = BandKeyEquivalent(chordFor(command), &modifiers);
+    NSMenuItem *item = [menu addItemWithTitle:@(band_command_title(index)) action:@selector(runCommand:) keyEquivalent:key ?: @""];
+    if (key) item.keyEquivalentModifierMask = modifiers;
+    item.target = self; item.tag = index; item.toolTip = @(band_command_detail(index));
+    return item;
+}
+- (void)buildMenus {
+    NSMenu *bar = [NSMenu new];
+    NSMenu *(^menu)(NSString *) = ^(NSString *title) {
+        NSMenuItem *item = [NSMenuItem new];
+        item.submenu = [[NSMenu alloc] initWithTitle:title];
+        [bar addItem:item];
+        return item.submenu;
+    };
+    NSMenu *app = menu(@"Band");
+    [self item:@"commands" in:app];
+    [app addItem:NSMenuItem.separatorItem];
     [app addItemWithTitle:@"Quit Band" action:@selector(terminate:) keyEquivalent:@"q"];
-    // Provisional keys, the Mac's usual ones; Band's own shortcuts come with the shared shortcut settings.
-    [file addItemWithTitle:@"New Pane" action:@selector(newPane:) keyEquivalent:@"t"];
-    [file addItemWithTitle:@"New Workspace…" action:@selector(newWorkspace:) keyEquivalent:@"N"];
+    NSMenu *file = menu(@"File");
+    [self item:@"terminal.new" in:file]; [self item:@"workspace.new" in:file];
     [file addItem:NSMenuItem.separatorItem];
-    [file addItemWithTitle:@"Close Pane…" action:@selector(closePane:) keyEquivalent:@"w"];
+    // Closing is not one of Band's commands yet; Command+W unless the owner bound it.
+    BOOL taken = NO;
+    for (int i = 0; i < band_command_count(); ++i) taken = taken || (BandCurrentSettings.shortcuts[i].key == 'W' && BandCurrentSettings.shortcuts[i].mods == 8);
+    [file addItemWithTitle:@"Close Pane…" action:@selector(closePane:) keyEquivalent:taken ? @"" : @"w"];
     [file addItemWithTitle:@"Close Workspace…" action:@selector(closeWorkspace:) keyEquivalent:@""];
-    NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
-    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
-    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
-    NSMenuItem *appItem = [NSMenuItem new], *fileItem = [NSMenuItem new], *editItem = [NSMenuItem new];
-    appItem.submenu = app; fileItem.submenu = file; editItem.submenu = edit;
-    [bar addItem:appItem]; [bar addItem:fileItem]; [bar addItem:editItem];
+    [file addItem:NSMenuItem.separatorItem];
+    for (NSString *command in @[@"terminal.recover", @"terminal.stop", @"workspace.stop", @"session.stop"]) [self item:command in:file];
+    NSMenu *edit = menu(@"Edit");
+    [self item:@"copy" in:edit]; [self item:@"paste" in:edit];
+    NSMenu *view = menu(@"View");
+    for (NSString *command in @[@"terminal.width.cycle", @"terminal.width.full", @"terminal.width.third", @"terminal.width.half", @"terminal.width.two-thirds"]) [self item:command in:view];
+    [view addItem:NSMenuItem.separatorItem];
+    for (NSString *command in @[@"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset"]) [self item:command in:view];
+    NSMenu *go = menu(@"Go");
+    for (NSString *command in @[@"terminal.previous", @"terminal.next", @"workspace.previous", @"workspace.next"]) [self item:command in:go];
+    [go addItem:NSMenuItem.separatorItem];
+    [self item:@"agent.input.next" in:go]; [self item:@"agent.input.previous" in:go];
     NSApp.mainMenu = bar;
+}
+- (void)runCommand:(NSMenuItem *)item { [self run:@(band_command_id(int(item.tag)))]; }
+- (BOOL)available:(NSString *)command {
+    PaneCard *card = _strip.focusedCard;
+    const BOOL saved = self.state != nil;
+    if ([command isEqualToString:@"workspace.new"] || [command isEqualToString:@"session.stop"]) return saved;
+    if ([command isEqualToString:@"workspace.stop"]) return saved && _strip.current >= 0;
+    if ([command isEqualToString:@"terminal.recover"]) return saved && [card.terminal.status isEqualToString:@"Stopped"];
+    if ([command isEqualToString:@"terminal.stop"]) return saved && card.terminal.live;
+    if ([command isEqualToString:@"copy"] || [command isEqualToString:@"paste"] || [command hasPrefix:@"terminal.width"]) return card != nil;
+    return YES;
+}
+- (void)run:(NSString *)command {
+    if (![self available:command]) return;
+    PaneCard *card = _strip.focusedCard;
+    Workspace *workspace = _strip.current >= 0 ? _strip.workspaces[_strip.current] : nil;
+    if ([command isEqualToString:@"commands"]) [self openCommands];
+    else if ([command isEqualToString:@"terminal.new"]) [self newPane:nil];
+    else if ([command isEqualToString:@"workspace.new"]) [self newWorkspace:nil];
+    else if ([command isEqualToString:@"terminal.previous"]) [_strip focusPane:_strip.focusedIndex - 1];
+    else if ([command isEqualToString:@"terminal.next"]) [_strip focusPane:_strip.focusedIndex + 1];
+    else if ([command isEqualToString:@"workspace.previous"] || [command isEqualToString:@"workspace.next"]) {
+        const NSInteger next = _strip.current + ([command hasSuffix:@"next"] ? 1 : -1);
+        if (next < 0 || next >= NSInteger(_strip.workspaces.count)) return;
+        [_strip showWorkspace:next];
+        // The pane that had the focus there, or the first.
+        [_strip focusPane:MAX(0, _strip.focusedIndex)];
+    }
+    else if ([command isEqualToString:@"terminal.recover"]) [self startNewShell:card.pane];
+    else if ([command isEqualToString:@"terminal.stop"])
+        [self confirm:[NSString stringWithFormat:@"Stop %@?", card.pane.name] detail:@"Its shell and the programs running in it stop. The pane stays, and a new shell can be started in it." button:@"Stop Terminal"
+            then:^{ [self perform:@"session.stop" fields:@{@"terminal_ids": @[card.pane.identity]} then:nil]; }];
+    else if ([command isEqualToString:@"workspace.stop"])
+        [self confirm:[NSString stringWithFormat:@"Stop the shells of %@?", workspace.name] detail:@"Its terminals stay in place; their shells and the programs running in them stop." button:@"Stop Workspace"
+            then:^{ [self perform:@"session.stop" fields:@{@"terminal_ids": [workspace.panes valueForKey:@"identity"]} then:nil]; }];
+    else if ([command isEqualToString:@"session.stop"])
+        [self confirm:@"Stop all terminals?" detail:@"Every shell in every workspace stops, in all of Band's windows. The workspaces and panes stay for a restart." button:@"Stop All"
+            then:^{ [self perform:@"session.stop" fields:@{@"terminal_ids": [self.allPanes.allObjects valueForKey:@"identity"]} then:nil]; }];
+    else if ([command isEqualToString:@"copy"]) [card.terminal copyTo:NSPasteboard.generalPasteboard];
+    else if ([command isEqualToString:@"paste"]) [card.terminal pasteFrom:NSPasteboard.generalPasteboard];
+    else if ([command hasPrefix:@"terminal.width"]) {
+        Pane *pane = card.pane;
+        const double share = pane.width > 0 ? pane.width : BandCurrentSettings.terminal_width;
+        if ([command hasSuffix:@"full"]) pane.full = !pane.full;
+        else {
+            pane.full = NO;
+            // Cycle: half, two thirds, one third.
+            if ([command hasSuffix:@"cycle"]) pane.width = share > 0.6 ? 1.0 / 3 : share > 0.4 ? 2.0 / 3 : 0.5;
+            else pane.width = [command hasSuffix:@"two-thirds"] ? 2.0 / 3 : [command hasSuffix:@"third"] ? 1.0 / 3 : 0.5;
+        }
+        [_strip arrange];
+        [_strip focusPane:_strip.focusedIndex];
+    }
+    else if ([command hasPrefix:@"terminal.font"]) {
+        // The window's terminal text only; config.conf's size is where Reset returns.
+        const int base = BandCurrentSettings.font_size;
+        if ([command hasSuffix:@"reset"]) BandFontZoom = 0;
+        else BandFontZoom = MAX(10, MIN(32, base + BandFontZoom + ([command hasSuffix:@"increase"] ? 1 : -1))) - base;
+        for (PaneCard *each in _strip.allCards) [each.terminal fontChanged];
+    }
+    else if ([command hasPrefix:@"agent.input"]) {
+        // The next pane, in the catalog's order from the focused one, whose agent's last report needs input.
+        NSMutableArray<Pane *> *panes = [NSMutableArray new];
+        for (Workspace *each in _strip.workspaces) [panes addObjectsFromArray:each.panes];
+        const NSInteger count = panes.count, from = card ? [panes indexOfObjectIdenticalTo:card.pane] : 0, step = [command hasSuffix:@"next"] ? 1 : -1;
+        for (NSInteger k = 1; k <= count; ++k) {
+            Pane *pane = panes[((from + step * k) % count + count) % count];
+            if (pane.needsInput) { [_strip showPane:pane]; return; }
+        }
+    }
+}
+- (void)openCommands {
+    if (!_palette) _palette = [CommandPalette new];
+    if (_palette.visible) { [_palette close]; return; }
+    [_palette showOver:_window entries:self.paletteEntries run:^(NSString *command) { [self run:command]; }];
+}
+- (NSArray<NSDictionary *> *)paletteEntries {
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray new];
+    for (NSString *command in implementedCommands()) {
+        const int index = band_command_index(command.UTF8String);
+        if (index < 0 || [command isEqualToString:@"commands"] || ![self available:command]) continue;
+        [entries addObject:@{@"id": command, @"title": @(band_command_title(index)), @"detail": @(band_command_detail(index)), @"keys": BandChordSymbols(chordFor(command))}];
+    }
+    return entries;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    [self buildMenus];
 
     NSArray<Workspace *> *workspaces = nil;
     if (self.serviceTest) {
@@ -101,7 +233,7 @@
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
     else if (self.serviceTest) printf("PASS: session service in the Mac client: initial workspaces, new pane, close pane, a stopped shell and a new one, Move Here from another attachment, new workspace, close workspace\n");
-    else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste, text input and the runtime's facts (program, folder) in the Mac client\n");
+    else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste, text input, the runtime's facts (program, folder), shortcuts from config.conf and commands (focus, width, text size) in the Mac client\n");
     if (self.snapshot) [self writeSnapshot];
     [self applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
     if (self.serviceTest) [self endOwnService];
@@ -175,6 +307,31 @@
         }];
     }];
 }
+// Band's commands by ID, as a key or Commands would run them: moving the
+// focus, a pane's width, and the terminal text size.
+- (void)commandsTest {
+    __weak AppDelegate *weak = self;
+    StripController *strip = _strip;
+    PaneCard *card = strip.workspaces.firstObject.cards.firstObject;
+    [self run:@"terminal.next"];
+    if (strip.focusedIndex != 1) { [self finishSelfTest:@"Next terminal did not move the focus"]; return; }
+    [self run:@"terminal.previous"];
+    if (strip.focusedIndex != 0) { [self finishSelfTest:@"Previous terminal did not move the focus back"]; return; }
+    const CGFloat half = card.frame.size.width;
+    [self run:@"terminal.width.cycle"];
+    const CGFloat wide = card.frame.size.width;
+    [self run:@"terminal.width.full"];
+    const CGFloat full = card.frame.size.width;
+    [self run:@"terminal.width.half"];
+    if (!(wide > half * 1.2 && full > wide * 1.2 && fabs(card.frame.size.width - half) < 1)) { [self finishSelfTest:[NSString stringWithFormat:@"the width commands gave %.0f, %.0f, %.0f, %.0f", half, wide, full, card.frame.size.width]]; return; }
+    TerminalView *terminal = card.terminal;
+    const int columns = terminal.columns;
+    for (int i = 0; i < 4; ++i) [self run:@"terminal.font.increase"];
+    [self wait:@"fewer columns with larger text" until:^BOOL { return terminal.columns < columns; } then:^{
+        [weak run:@"terminal.font.reset"];
+        [weak wait:@"the columns back after Reset" until:^BOOL { return terminal.columns == columns; } then:^{ [weak finishSelfTest:nil]; }];
+    }];
+}
 // The shared settings code through the bridge: a Ghostty-format theme, and a
 // config.conf with a font and a bundled theme by name.
 - (NSString *)settingsFailure {
@@ -191,6 +348,20 @@
     if (settings.theme.background.r != 0x28 || settings.theme.background.g != 0x2a || settings.theme.background.b != 0x36) return @"config.conf's terminal theme did not arrive";
     BandSettings defaults; band_settings_defaults(&defaults);
     if (defaults.font_size != 16 || strcmp(defaults.font_family, "JetBrains Mono")) return @"Band's default font changed";
+    // Shortcuts: Band's defaults, then config.conf's modifiers and an explicit binding.
+    const int create = band_command_index("terminal.new"), search = band_command_index("terminal.search"), previous = band_command_index("terminal.previous");
+    if (create < 0 || search < 0 || previous < 0 || strcmp(band_command_title(create), "New terminal")) return @"the shared command list changed";
+    if (defaults.shortcuts[create].key != 'T' || defaults.shortcuts[create].mods != 12) return @"Band's default key for New terminal changed";
+    [@"band-config-v1\n[macos.shortcuts]\nmodifiers = Command\nterminal.search = Command+Shift+F\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    const bool keys = band_settings_load(path.fileSystemRepresentation, &settings, error, sizeof(error));
+    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    if (!keys) return [NSString stringWithFormat:@"a config.conf with shortcuts did not load: %s", error];
+    if (settings.shortcuts[create].mods != 8 || settings.shortcuts[search].key != 'F' || settings.shortcuts[search].mods != 10) return @"config.conf's shortcuts did not arrive";
+    NSEventModifierFlags modifiers = 0;
+    if (![BandKeyEquivalent(settings.shortcuts[create], &modifiers) isEqualToString:@"t"] || modifiers != NSEventModifierFlagCommand) return @"a chord became the wrong menu key";
+    if (![BandChordSymbols(defaults.shortcuts[previous]) isEqualToString:@"\u2325\u2318\u2190"]) return @"a chord is written with the wrong symbols";
+    NSArray<NSString *> *found = [[CommandPalette filter:self.paletteEntries query:@"width third"] valueForKey:@"id"];
+    if (![found isEqualToArray:@[@"terminal.width.cycle", @"terminal.width.third", @"terminal.width.two-thirds"]]) return [NSString stringWithFormat:@"Commands found %@ for \"width third\"", [found componentsJoinedByString:@", "]];
     return nil;
 }
 - (void)runSelfTest {
@@ -218,7 +389,7 @@
                     [weak typeSample:@"\x15" @"cd /usr/share\r"];
                     [weak wait:@"the folder after cd" until:^BOOL { return [pane.place isEqualToString:@"/usr/share"] && [pane.shortPlace isEqualToString:@"/usr/share"]; } then:^{
                         [terminal doubleClickColumn:2 row:int(row)];
-                        [weak finishSelfTest:nil];
+                        [weak commandsTest];
                     }];
                 }];
             }];
@@ -310,6 +481,7 @@
     });
 }
 - (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(runCommand:)) return [self available:@(band_command_id(int(item.tag)))];
     if (item.action == @selector(newWorkspace:) || item.action == @selector(closeWorkspace:)) return self.state != nil;
     if (item.action == @selector(closePane:)) return _strip.focusedCard != nil;
     return YES;

@@ -11,6 +11,9 @@
 @property NSString *savedName;   // the catalog's name, shown until the runtime answers
 @property NSString *socket;      // the session socket; nil until a disposable runtime exists
 @property NSString *appId;       // an app pane's ID, or nil
+// Its share of the strip (0: config.conf's), or the whole of it. The window's own; not saved yet.
+@property double width;
+@property BOOL full;
 
 @property(readonly) NSString *process, *cwd, *repository, *branch, *worktree, *agent, *state;
 @property(readonly) BOOL contextAvailable, remote, detached, dirty, needsInput;

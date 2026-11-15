@@ -47,7 +47,7 @@ static NSFont *terminalFont() {
             CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, nullptr);
         }
     });
-    const CGFloat size = BandCurrentSettings.font_size;
+    const CGFloat size = MAX(10, MIN(32, BandCurrentSettings.font_size + BandFontZoom));
     NSFontDescriptor *descriptor = [NSFontDescriptor fontDescriptorWithFontAttributes:@{NSFontFamilyAttribute: @(BandCurrentSettings.font_family)}];
     NSFont *font = [NSFont fontWithDescriptor:descriptor size:size];
     const bool found = font && [font.familyName caseInsensitiveCompare:@(BandCurrentSettings.font_family)] == NSOrderedSame;
@@ -64,15 +64,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     self = [super initWithFrame:NSZeroRect];
     _fd = -1; _columns = 80; _lines = 24; _status = @"Connecting…";
     _theme = BandCurrentSettings.theme;
-    NSFont *font = terminalFont();
-    _font = (__bridge_retained CTFontRef)font;
-    // A family without a bold face keeps its regular one.
-    _bold = (__bridge_retained CTFontRef)[NSFontManager.sharedFontManager convertFont:font toHaveTrait:NSBoldFontMask];
-    UniChar m = 'M'; CGGlyph glyph = 0; CGSize advance = CGSizeZero;
-    CTFontGetGlyphsForCharacters(_font, &m, &glyph, 1);
-    CTFontGetAdvancesForGlyphs(_font, kCTFontOrientationHorizontal, &glyph, &advance, 1);
-    _cellWidth = advance.width; _ascent = ceil(CTFontGetAscent(_font));
-    _cellHeight = _ascent + ceil(CTFontGetDescent(_font)) + ceil(CTFontGetLeading(_font)) + 2;
+    [self loadFont];
     ghostty_terminal_new(nullptr, &_terminal, _columns, _lines);
     ghostty_render_state_new(nullptr, &_render);
     ghostty_render_state_row_iterator_new(nullptr, &_rows);
@@ -93,6 +85,21 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     else [self startRuntime];
     return self;
 }
+
+- (void)loadFont {
+    if (_font) { CFRelease(_font); CFRelease(_bold); }
+    NSFont *font = terminalFont();
+    _font = (__bridge_retained CTFontRef)font;
+    // A family without a bold face keeps its regular one.
+    _bold = (__bridge_retained CTFontRef)[NSFontManager.sharedFontManager convertFont:font toHaveTrait:NSBoldFontMask];
+    UniChar m = 'M'; CGGlyph glyph = 0; CGSize advance = CGSizeZero;
+    CTFontGetGlyphsForCharacters(_font, &m, &glyph, 1);
+    CTFontGetAdvancesForGlyphs(_font, kCTFontOrientationHorizontal, &glyph, &advance, 1);
+    _cellWidth = advance.width; _ascent = ceil(CTFontGetAscent(_font));
+    _cellHeight = _ascent + ceil(CTFontGetDescent(_font)) + ceil(CTFontGetLeading(_font)) + 2;
+}
+- (void)fontChanged { [self loadFont]; [self fitGrid]; self.needsDisplay = YES; }
+- (int)columns { return _columns; }
 
 - (void)configureTerminal {
     GhosttyColorRgb fg = vt(_theme.foreground), bg = vt(_theme.background), cursor = vt(_theme.cursor);

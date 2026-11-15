@@ -23,6 +23,8 @@ static inline NSColor *mix(BandRgb a, BandRgb b, CGFloat amount, CGFloat alpha =
 
 // The owner's settings, loaded once in main.
 extern BandSettings BandCurrentSettings;
+// The window's terminal text zoom, in points over config.conf's size.
+extern int BandFontZoom;
 // The band-session binary, and the shell a disposable runtime runs (nil: the
 // user's login shell). Set once in main.
 extern NSString *BandRuntimePath;

@@ -17,6 +17,9 @@
 // socket nil: start a disposable runtime of its own, stopped by -stop.
 - (instancetype)initWithSocket:(NSString *)socket;
 - (void)stop;
+// The terminal text size changed (the zoom, in Common.h): new metrics, a new grid.
+- (void)fontChanged;
+@property(readonly) int columns;
 // Attach again: after a new shell was started, or with `takeover` to move a
 // terminal here from the window that has it (the user's Move Here).
 - (void)attach:(BOOL)takeover;

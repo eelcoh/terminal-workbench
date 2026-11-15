@@ -451,6 +451,24 @@ service on a temporary state folder and drives new, close, a stopped shell,
 Move Here and workspaces against it; it leaves no process or file behind.
 The owner then used it on their own workspaces (2026-11-15): all good.
 
+The client's fifth step, begun (2026-11-15): Band's commands and keys. The
+bridge hands over the shared command list (ID, title, description) and the
+chords `config.conf` resolves to, including `modifiers` and the
+`[macos.shortcuts]` layer. The Mac handles keys where it handles menu keys:
+each command the client runs is a menu item with the owner's chord as its
+key equivalent, so a chord never reaches the terminal, and an unbound
+command is simply a menu item without a key. Commands (Command+Option+P by
+default) is a panel in the system's menu material over the window: typing
+narrows by words, arrows move, Return runs, Escape closes. It lists only
+what the client can run now, and leaves out what does not apply (Start new
+shell without a stopped pane). Width is a pane's share of the strip (cycle:
+half, two thirds, one third; full), text size is the window's zoom over the
+configured size; neither is saved yet. Close Pane keeps Command+W unless the
+owner bound that chord. The self-test covers the defaults, a config with
+`modifiers = Command` and an explicit binding, the menu key and symbols of a
+chord, the Commands filter, and running focus, width and text-size commands.
+Not seen: the menus and the panel in a window, and a real key press.
+
 Still not in the trial, so proven by nothing here: mouse reporting to
 programs, search, themes and per-terminal colors, config, creating, moving
 or closing anything, recovering stopped shells, agent state, pane names

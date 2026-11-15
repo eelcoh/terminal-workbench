@@ -33,9 +33,14 @@
 - (void)arrange {
     const NSSize visible = _scroll.contentSize;
     const CGFloat gap = 12, top = _scroll.safeAreaInsets.top;
-    const CGFloat width = MAX(280, floor((visible.width - gap * 3) / 2)), height = MAX(120, visible.height - top - gap);
+    const CGFloat height = MAX(120, visible.height - top - gap);
     CGFloat x = gap;
-    for (PaneCard *card in self.cards) { card.frame = NSMakeRect(x, top, width, height); x += width + gap; }
+    // A pane takes its share of the strip, or all of it; the gap comes out of the share.
+    for (PaneCard *card in self.cards) {
+        const double share = card.pane.full ? 1 : card.pane.width > 0 ? card.pane.width : BandCurrentSettings.terminal_width;
+        const CGFloat width = MAX(240, floor((visible.width - gap) * share - gap));
+        card.frame = NSMakeRect(x, top, width, height); x += width + gap;
+    }
     _document.frame = NSMakeRect(0, 0, MAX(visible.width, x), visible.height);
 }
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
