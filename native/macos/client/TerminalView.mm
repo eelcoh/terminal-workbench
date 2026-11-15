@@ -526,6 +526,9 @@ static bool special(NSEvent *event) {
     stop.arguments = @[@"stop", _socketPath];
     stop.standardOutput = NSFileHandle.fileHandleWithNullDevice; stop.standardError = NSFileHandle.fileHandleWithNullDevice;
     if ([stop launchAndReturnError:nil]) [stop waitUntilExit];
+    // A runtime that had not opened its control endpoint yet cannot be asked;
+    // it is this view's own process, so end it directly.
+    if (_task.running) { [_task terminate]; [_task waitUntilExit]; }
 }
 
 - (void)dealloc {
