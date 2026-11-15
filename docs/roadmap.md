@@ -37,6 +37,13 @@ Steps, in order:
    back. It cannot yet create, close or move anything.
 2. [ ] The owner's look and settings: themes, per-workspace and
    per-terminal colors, font and `config.conf` through the shared headers.
+   *Done (2026-11-15):* `config.conf`'s terminal theme and `[font]` through
+   a C bridge to the shared headers (`Settings.c`), each workspace's own
+   theme as the Qt client's Appearance saved it, the card and ground tones
+   derived from the theme as in the Qt client, and a light or dark window
+   with it. *Open:* per-terminal colors, a host's theme, font zoom,
+   following a changed `config.conf` without a restart, and an Appearance
+   of its own (it only reads what the Qt client saved).
 3. [ ] Pane identity from the runtime: the running program, folder,
    repository and branch, uncommitted changes, agent state.
 4. [ ] Management through the session service: new, close and move for

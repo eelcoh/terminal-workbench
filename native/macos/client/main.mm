@@ -3,6 +3,7 @@
 
 NSString *BandRuntimePath;
 NSString *BandDisposableShell;
+BandSettings BandCurrentSettings;
 
 // Band's native macOS client, grown from the AppKit trial of 2026-11-15
 // (docs/design.md). It is not yet the installed app: the Qt client is, until
@@ -32,6 +33,22 @@ int main(int argc, const char *argv[]) {
             else return usage();
         }
         if (delegate.selfTest && delegate.state) return usage();
+        // config.conf, where the runtime says it is. The self-test runs on
+        // Band's defaults so it does not depend on the owner's settings.
+        band_settings_defaults(&BandCurrentSettings);
+        if (!delegate.selfTest) {
+            NSTask *where = [NSTask new]; NSPipe *pipe = [NSPipe pipe];
+            where.executableURL = [NSURL fileURLWithPath:BandRuntimePath]; where.arguments = @[@"config-path"];
+            where.standardOutput = pipe; where.standardError = NSFileHandle.fileHandleWithNullDevice;
+            if ([where launchAndReturnError:nil]) {
+                NSString *path = [[[NSString alloc] initWithData:[pipe.fileHandleForReading readDataToEndOfFile] encoding:NSUTF8StringEncoding]
+                    stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                [where waitUntilExit];
+                char error[512] = "";
+                if (path.length && !band_settings_load(path.fileSystemRepresentation, &BandCurrentSettings, error, sizeof(error)))
+                    fprintf(stderr, "config.conf is not used: %s\n", error);
+            }
+        }
         // Terminal defaults (owner, 2026-11-15): a held key repeats; macOS's
         // press-and-hold accent menu is off, as in Terminal.app.
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}];

@@ -1,4 +1,5 @@
 #import "StripController.h"
+#import "Common.h"
 
 @interface FlippedView : NSView
 @end
@@ -14,7 +15,6 @@
     _current = -1;
     _scroll = [NSScrollView new];
     _scroll.hasHorizontalScroller = YES; _scroll.autohidesScrollers = YES; _scroll.drawsBackground = YES;
-    _scroll.backgroundColor = [NSColor colorWithSRGBRed:0.075 green:0.082 blue:0.098 alpha:1];
     _scroll.horizontalScrollElasticity = NSScrollElasticityAllowed; _scroll.verticalScrollElasticity = NSScrollElasticityNone;
     // The cards start under the toolbar's height, which the window's safe area reports.
     _scroll.automaticallyAdjustsContentInsets = NO;
@@ -41,6 +41,7 @@
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
 - (PaneCard *)cardFor:(NSDictionary *)pane {
     PaneCard *card = [[PaneCard alloc] initWithName:pane[@"name"] socket:pane[@"socket"]];
+    card.theme = self.workspaces[_current].theme;
     card.terminal.owner = self;
     return card;
 }
@@ -55,6 +56,12 @@
         for (NSDictionary *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane]];
     }
     for (PaneCard *card in workspace.cards) [_document addSubview:card];
+    // The ground under the cards is a step from the workspace's background
+    // (darker on dark themes, the surface tone on light ones), and the window
+    // is light or dark with it.
+    const BandTheme theme = workspace.theme;
+    _scroll.backgroundColor = theme.light ? mix(theme.background, theme.foreground, 0.035) : mix(theme.background, BandRgb{0, 0, 0}, 0.3);
+    self.view.window.appearance = [NSAppearance appearanceNamed:theme.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
     [self arrange];
     [_scroll.contentView scrollToPoint:NSZeroPoint];
     self.view.window.title = workspace.name;

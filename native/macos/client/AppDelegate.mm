@@ -2,6 +2,7 @@
 #import "SidebarController.h"
 #import "StripController.h"
 #import "Workspace.h"
+#import "Common.h"
 #include <unistd.h>
 
 @implementation AppDelegate {
@@ -10,7 +11,6 @@
     SidebarController *_sidebar;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
-    NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *file = [[NSMenu alloc] initWithTitle:@"File"];
     [app addItemWithTitle:@"Quit Band" action:@selector(terminate:) keyEquivalent:@"q"];
     [file addItemWithTitle:@"New Pane" action:@selector(newPane:) keyEquivalent:@"t"];
@@ -34,6 +34,7 @@
     } else {
         Workspace *workspace = [Workspace new];
         workspace.name = @"Tools";
+        workspace.theme = BandCurrentSettings.theme;
         workspace.panes = [@[@{@"name": @"zsh"}, @{@"name": @"zsh"}, @{@"name": @"zsh"}] mutableCopy];
         workspaces = @[workspace];
     }
@@ -82,7 +83,7 @@
 }
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
-    else printf("PASS: attach, keys, UTF-8 output, double-click selection, copy, paste and text input in the Mac client\n");
+    else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste and text input in the Mac client\n");
     if (self.snapshot) [self writeSnapshot];
     [self applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
     exit(failure ? 1 : 0);
@@ -93,8 +94,27 @@
     if (tries > 200) { [self finishSelfTest:[@"timed out waiting for " stringByAppendingString:what]]; return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self wait:what tries:tries + 1 until:ready then:next]; });
 }
+// The shared settings code through the bridge: a Ghostty-format theme, and a
+// config.conf with a font and a bundled theme by name.
+- (NSString *)settingsFailure {
+    BandTheme theme;
+    if (!band_theme_parse("background = #102030\nforeground = #f0e0d0\npalette = 1=#aa0000\n", &theme)) return @"a theme text did not parse";
+    if (theme.background.r != 0x10 || theme.background.b != 0x30 || theme.foreground.r != 0xf0 || theme.palette[1].r != 0xaa || theme.light) return @"a parsed theme has the wrong colors";
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"band-mac-%d.conf", getpid()]];
+    [@"band-config-v1\n[appearance]\nterminal-theme = Dracula\n[font]\nfamily = Fira Code\nsize = 15\n" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    BandSettings settings; char error[256] = "";
+    const bool loaded = band_settings_load(path.fileSystemRepresentation, &settings, error, sizeof(error));
+    [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+    if (!loaded) return [NSString stringWithFormat:@"a config.conf did not load: %s", error];
+    if (settings.font_size != 15 || strcmp(settings.font_family, "Fira Code")) return @"config.conf's font did not arrive";
+    if (settings.theme.background.r != 0x28 || settings.theme.background.g != 0x2a || settings.theme.background.b != 0x36) return @"config.conf's terminal theme did not arrive";
+    BandSettings defaults; band_settings_defaults(&defaults);
+    if (defaults.font_size != 16 || strcmp(defaults.font_family, "JetBrains Mono")) return @"Band's default font changed";
+    return nil;
+}
 - (void)runSelfTest {
     __weak AppDelegate *weak = self;
+    if (NSString *failure = [self settingsFailure]) { [self finishSelfTest:failure]; return; }
     [self wait:@"the shell's prompt" until:^BOOL { return weak.testTerminal.live && [weak rowMatching:^BOOL(NSString *row) { return [row hasSuffix:@"$"]; }] >= 0; } then:^{
         // /bin/sh has no UTF-8 locale for its own line editing, so the accented
         // text is checked in a program's output and the composed text is ASCII.

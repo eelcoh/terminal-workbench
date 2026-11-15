@@ -406,6 +406,23 @@ checked: a real dead key or input method, dragging a selection, the
 scrollback by trackpad, and paste from the general clipboard; those are for
 the owner's hands. The trial is about 960 lines now.
 
+The client's second step (2026-11-15): the owner's look. `Settings.c` is a
+C bridge to the shared headers in `spikes/qt-input/core`, so the Mac client
+reads `config.conf` with the Qt client's own parser: the terminal theme
+(bundled by name, or a file in `themes/`) and `[font]` (JetBrains Mono and
+Fira Code from the checkout's `fonts/`, or an installed family; a missing
+one gives the system's monospaced font). A workspace's own theme comes from
+the snapshot the Qt client's Appearance saved
+(`qt/workspace-appearance/ID.json`), read only. The theme colors the
+terminal, selection and cursor; the card's line and header text are steps
+between its background and foreground and the focus line is its cursor
+color, as in the Qt client; the ground under the cards is 30% toward black
+(the surface tone on light themes), and the window turns light or dark with
+the theme. Checked in snapshots with the owner's config (an amber theme, the
+configured font) and the first saved workspace (its own Cathode Amber), and
+in the self-test (a theme text, and a config's theme and font through the
+bridge). Not seen: a light theme, and the sidebar beside a themed strip.
+
 Still not in the trial, so proven by nothing here: mouse reporting to
 programs, search, themes and per-terminal colors, config, creating, moving
 or closing anything, recovering stopped shells, agent state, pane names

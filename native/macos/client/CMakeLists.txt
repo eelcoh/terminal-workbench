@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BandMacClient LANGUAGES CXX OBJCXX)
+project(BandMacClient LANGUAGES C CXX OBJCXX)
 
 # Band's native macOS client. It shares the runtime, the session service and
 # libghostty-vt with the Qt client; nothing here is built on Linux.
@@ -11,8 +11,13 @@ if(NOT EXISTS "${VT_ROOT}/lib/libghostty-vt.a")
 endif()
 
 add_executable(band-mac
-    main.mm AppDelegate.mm SidebarController.mm StripController.mm Workspace.mm PaneCard.mm TerminalView.mm)
+    main.mm AppDelegate.mm SidebarController.mm StripController.mm Workspace.mm PaneCard.mm TerminalView.mm
+    Settings.c)
 target_include_directories(band-mac PRIVATE "${VT_ROOT}/include")
-target_compile_options(band-mac PRIVATE -fobjc-arc -Wall -Wno-unused-function)
+# The bundled terminal fonts, from the checkout until the app is packaged.
+target_compile_definitions(band-mac PRIVATE BAND_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../fonts")
+set_source_files_properties(main.mm AppDelegate.mm SidebarController.mm StripController.mm Workspace.mm PaneCard.mm TerminalView.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+target_compile_options(band-mac PRIVATE -Wall -Wno-unused-function)
 target_link_libraries(band-mac PRIVATE "${VT_ROOT}/lib/libghostty-vt.a"
     "-framework AppKit" "-framework CoreText" "-framework QuartzCore")

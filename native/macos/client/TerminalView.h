@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import "Settings.h"
 
 @class TerminalView;
 @protocol TerminalOwner
@@ -9,6 +10,8 @@
 @interface TerminalView : NSView <NSTextInputClient>
 @property(weak) id<TerminalOwner> owner;
 @property(readonly) NSString *socketPath;
+// The terminal's colors: its workspace's theme. Changing it repaints.
+@property(nonatomic) BandTheme theme;
 // socket nil: start a disposable runtime of its own, stopped by -stop.
 - (instancetype)initWithSocket:(NSString *)socket;
 - (void)stop;

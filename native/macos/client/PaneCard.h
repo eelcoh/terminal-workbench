@@ -5,5 +5,7 @@
 @interface PaneCard : NSView
 @property(readonly) TerminalView *terminal;
 @property(nonatomic) BOOL focused;
+// The card, its header and its terminal take the workspace's theme.
+@property(nonatomic) BandTheme theme;
 - (instancetype)initWithName:(NSString *)name socket:(NSString *)socket;
 @end

@@ -33,6 +33,25 @@
     CGFloat _cellWidth, _cellHeight, _ascent;
 }
 
+// [font] in config.conf: a bundled family (JetBrains Mono, Fira Code) or an
+// installed one; a family that is missing gives the system's monospaced font.
+static NSFont *terminalFont() {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // The bundled faces: the app's resources once packaged, the checkout until then.
+        for (NSString *file in @[@"jetbrains-mono/JetBrainsMono-Regular.ttf", @"fira-code/FiraCode-Regular.ttf"]) {
+            NSURL *url = [NSBundle.mainBundle URLForResource:file.lastPathComponent.stringByDeletingPathExtension withExtension:@"ttf"]
+                ?: [NSURL fileURLWithPath:[@BAND_FONTS_DIR stringByAppendingPathComponent:file]];
+            CTFontManagerRegisterFontsForURL((__bridge CFURLRef)url, kCTFontManagerScopeProcess, nullptr);
+        }
+    });
+    const CGFloat size = BandCurrentSettings.font_size;
+    NSFontDescriptor *descriptor = [NSFontDescriptor fontDescriptorWithFontAttributes:@{NSFontFamilyAttribute: @(BandCurrentSettings.font_family)}];
+    NSFont *font = [NSFont fontWithDescriptor:descriptor size:size];
+    const bool found = font && [font.familyName caseInsensitiveCompare:@(BandCurrentSettings.font_family)] == NSOrderedSame;
+    return found ? font : [NSFont monospacedSystemFontOfSize:size weight:NSFontWeightRegular];
+}
+
 static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t size) {
     TerminalView *view = (__bridge TerminalView *)userdata;
     // Replies to queries in replayed history must not reach the current shell.
@@ -42,9 +61,11 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 - (instancetype)initWithSocket:(NSString *)socket {
     self = [super initWithFrame:NSZeroRect];
     _fd = -1; _columns = 80; _lines = 24; _status = @"Connecting…";
-    NSFont *font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
+    _theme = BandCurrentSettings.theme;
+    NSFont *font = terminalFont();
     _font = (__bridge_retained CTFontRef)font;
-    _bold = (__bridge_retained CTFontRef)[NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightSemibold];
+    // A family without a bold face keeps its regular one.
+    _bold = (__bridge_retained CTFontRef)[NSFontManager.sharedFontManager convertFont:font toHaveTrait:NSBoldFontMask];
     UniChar m = 'M'; CGGlyph glyph = 0; CGSize advance = CGSizeZero;
     CTFontGetGlyphsForCharacters(_font, &m, &glyph, 1);
     CTFontGetAdvancesForGlyphs(_font, kCTFontOrientationHorizontal, &glyph, &advance, 1);
@@ -67,7 +88,10 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 }
 
 - (void)configureTerminal {
-    GhosttyColorRgb fg = kForeground, bg = kBackground, cursor = kCursor;
+    GhosttyColorRgb fg = vt(_theme.foreground), bg = vt(_theme.background), cursor = vt(_theme.cursor);
+    GhosttyColorRgb palette[256];
+    for (int i = 0; i < 256; ++i) palette[i] = vt(_theme.palette[i]);
+    ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, &palette);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor);
@@ -205,7 +229,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
             ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
             if (style.inverse) std::swap(cell.fg, cell.bg);
             ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_SELECTED, &cell.selected);
-            if (cell.selected) cell.bg = kSelection;
+            if (cell.selected) { cell.bg = vt(_theme.selection_background); cell.fg = vt(_theme.selection_foreground); }
             cell.bold = style.bold; cell.italic = style.italic; cell.underline = style.underline != 0;
             GhosttyCell raw = 0;
             ghostty_render_state_row_cells_get(_cells, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
@@ -229,6 +253,11 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     self.needsDisplay = YES;
 }
 
+- (void)setTheme:(BandTheme)theme {
+    _theme = theme;
+    [self configureTerminal];
+    [self refresh];
+}
 - (BOOL)live { return _live; }
 - (NSArray<NSString *> *)screenRows {
     NSMutableArray<NSString *> *rows = [NSMutableArray new];
@@ -256,7 +285,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 
 - (void)drawRect:(NSRect)dirty {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
-    [color(kBackground) setFill]; NSRectFill(self.bounds);
+    [color(vt(_theme.background)) setFill]; NSRectFill(self.bounds);
     if (!_live) {
         // Why there is no terminal here: attached elsewhere, stopped, connecting.
         NSString *status = [_status isEqualToString:@"a window is already attached"] ? @"Open in another window" : _status;
@@ -268,7 +297,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     for (int r = 0; r < int(_grid.size()); ++r) {
         const auto &row = _grid[r];
         for (int c = 0; c < int(row.size()); ++c) {
-            if (same(row[c].bg, kBackground)) continue;
+            if (same(row[c].bg, vt(_theme.background))) continue;
             [color(row[c].bg) setFill];
             NSRectFill(NSMakeRect(8 + c * _cellWidth, 6 + r * _cellHeight, _cellWidth * (row[c].wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1), _cellHeight));
         }
@@ -291,13 +320,13 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     }
     if (_marked.length) {
         // A composition in progress (a dead key, an input method), underlined at the cursor.
-        NSDictionary *attributes = @{NSFontAttributeName: (__bridge NSFont *)_font, NSForegroundColorAttributeName: color(kForeground),
-            NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle), NSBackgroundColorAttributeName: color(kBackground)};
+        NSDictionary *attributes = @{NSFontAttributeName: (__bridge NSFont *)_font, NSForegroundColorAttributeName: color(vt(_theme.foreground)),
+            NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle), NSBackgroundColorAttributeName: color(vt(_theme.background))};
         [_marked drawAtPoint:NSMakePoint(8 + _cursorX * _cellWidth, 6 + _cursorY * _cellHeight) withAttributes:attributes];
     } else if (_cursorVisible) {
         const NSRect caret = NSMakeRect(8 + _cursorX * _cellWidth, 6 + _cursorY * _cellHeight, _cellWidth, _cellHeight);
-        if (focused) { [color(kCursor, 0.85) setFill]; NSRectFillUsingOperation(caret, NSCompositingOperationSourceOver); }
-        else { [color(kCursor, 0.7) setStroke]; [NSBezierPath strokeRect:NSInsetRect(caret, 0.5, 0.5)]; }
+        if (focused) { [color(vt(_theme.cursor), 0.85) setFill]; NSRectFillUsingOperation(caret, NSCompositingOperationSourceOver); }
+        else { [color(vt(_theme.cursor), 0.7) setStroke]; [NSBezierPath strokeRect:NSInsetRect(caret, 0.5, 0.5)]; }
     }
 }
 
