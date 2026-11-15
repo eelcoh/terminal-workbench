@@ -12,7 +12,7 @@ static NSString *symbolFor(const QString &name)
         {"shell", "terminal"}, {"apps", "square.grid.2x2"}, {"width", "arrow.left.and.right"},
         {"full", "arrow.up.left.and.arrow.down.right"}, {"host", "globe"}, {"close", "xmark"},
         {"sidebar", "sidebar.left"}, {"plus", "plus"}, {"more", "ellipsis"}, {"chevron", "chevron.down"},
-        {"pin", "pin"}, {"check", "checkmark"}, {"info", "info.circle"}, {"help", "questionmark"}};
+        {"pin", "pin"}, {"search", "magnifyingglass"}, {"filter", "line.3.horizontal.decrease"}, {"check", "checkmark"}, {"info", "info.circle"}, {"help", "questionmark"}};
     const auto symbol = symbols.value(name);
     return symbol.isEmpty() ? nil : symbol.toNSString();
 }

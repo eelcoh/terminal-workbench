@@ -127,7 +127,7 @@ Rectangle {
                         Flow {
                             width: parent.width; spacing: Design.spaceM
                             Repeater {
-                                model: ["menu", "sidebar", "workspaces", "filter-off", "shell", "apps", "host", "agents", "pin", "plus", "workspaces-add", "apps-add", "host-add", "close", "more", "chevron", "width", "full", "check", "info", "help", "minimize", "maximize", "restore"]
+                                model: ["menu", "sidebar", "workspaces", "filter-off", "filter", "search", "shell", "apps", "host", "agents", "pin", "plus", "workspaces-add", "apps-add", "host-add", "close", "more", "chevron", "width", "full", "check", "info", "help", "minimize", "maximize", "restore"]
                                 ChromeIcon { required property string modelData; width: 18; height: 18; name: modelData; color: column.t.muted; ToolTip.text: modelData }
                             }
                         }

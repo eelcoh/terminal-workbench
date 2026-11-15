@@ -158,7 +158,7 @@ apps. When ssh exits normally the pane closes; when it fails the pane keeps its
 last lines and offers Connect again. Band never stores passwords or keys.
 App IDs that start with `_` are reserved for Band's own panes.
 
-**New host pane…** (foot of the sidebar, Super+Alt+L, Commands) connects to a saved host;
+**New host pane…** (the plus at the sidebar's top, Super+Alt+L, Commands) connects to a saved host;
 its **Add host…** saves hosts in Band's own list,
 `ui/hosts.json` beside the per-platform font and shortcut folders, shared by
 both platforms; it suggests the `Host` aliases of `~/.ssh/config` (no

@@ -261,6 +261,8 @@ ApplicationWindow {
     }
     function closeNavigation() { drawer.close() }
     readonly property bool navigationShown: drawer.visible || navigationDocked
+    readonly property bool kindMenuOpen: navigation.kindMenuOpen
+    readonly property bool newMenuOpen: navigation.newMenuOpen
     // One kind at a time (owner, 2026-11-09): an icon shows that kind alone;
     // clicking the shown kind again shows all panes.
     function toggleKind(kind) {

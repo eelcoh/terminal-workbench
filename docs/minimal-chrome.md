@@ -43,8 +43,9 @@ stays usable.
 
 Update (owner, 2026-11-12): there is no rail any more ([design](design.md)).
 The sidebar toggle at the top bar's left shows and hides the panel and clears
-its filters; the kind icons (Shells, Apps, Hosts, Agents) head the panel and
-filter one view; the pin sits at the panel's foot. The paragraphs below
+its filters; one row heads the panel (search, a filter button whose menu
+shows Shells, Apps, Hosts or Agents alone, and a plus for new things, since
+2026-11-15); the pin sits at the panel's foot. The paragraphs below
 describe the rail as it was.
 
 The Apps icon appears when `config.conf` defines apps

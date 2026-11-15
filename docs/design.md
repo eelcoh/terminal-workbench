@@ -300,6 +300,34 @@ title bar, which has been folded into the top bar by default since before
 this step. Built and packaged on the Mac; unseen in a running window and on
 Linux.
 
+### A quieter sidebar (2026-11-15)
+
+The owner found the sidebar busy beside Herdr's, which has a heading with a
+plus and nothing else. Band's had three rows of controls around the list:
+four kind filters with a badge, an always-present search field, and three
+"new" icons with the pin at the foot — nine icons and a field. Now:
+- One row heads the panel: search, the kind filter, and a plus at the right.
+- The search field shows only while in use (opened by the button or the
+  agents filter, focused, or holding text) and leaves when it loses focus
+  empty.
+- The four kind icons are one filter button with a menu (All panes, Shells,
+  Apps, Hosts, Agents). At rest it is a funnel; a chosen kind shows as that
+  kind's icon, selected. Choosing a kind takes two clicks instead of one. The
+  waiting badge left the sidebar: the top bar's toggle carries it, and the
+  Agents item names the count.
+- The three "new" icons are one plus with a menu (New workspace…, Add
+  applications…, New host pane…) with their chords.
+- The pin is alone at the foot.
+- A pane in its workspace's own folder no longer repeats folder and branch
+  on its row; the workspace's row shows the branch once (a linked worktree's
+  as before). Panes elsewhere, and host panes, keep their place. The tooltip
+  and the pane header still have it.
+
+New icons: "search" and "filter" (SF Symbols `magnifyingglass` and
+`line.3.horizontal.decrease` on macOS). Built and packaged on the Mac; unseen
+in a running window. The Linux UI test was adapted to the menus but has not
+been run.
+
 ## Still to do in stage 1
 
 - The owner's look at the changes since 2026-11-13 in a running window (the

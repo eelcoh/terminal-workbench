@@ -5,8 +5,8 @@ import Band.Design
 
 // One panel is reparented between the temporary drawer and the reserved column.
 // Existing runtime observers supply facts; navigation never attaches or recovers.
-// It always shows workspaces with their panes; the kind icons at its top filter
-// the panes (shells, apps, hosts, agents), one kind at a time.
+// It always shows workspaces with their panes. One row heads it: search, the
+// kind filter (shells, apps, hosts or agents, one at a time) and "new".
 Item {
     id: navigation
     required property var host
@@ -38,6 +38,11 @@ Item {
         const pane = host.panel(i), identity = host.paneIdentity(pane)
         return [identity.name, identity.place, pane ? host.spaces[pane.spaceIndex] : "", pane ? pane.facts.agent || "" : ""].join(" ").toLocaleLowerCase()
     }
+    // Whether a local pane sits in its workspace's own folder.
+    function atHome(pane, space) {
+        if (!pane || !pane.facts.cwd || host.paneIdentity(pane).kind === "host") return false
+        return pane.facts.cwd === host.directories[space]
+    }
     function textMatches(i) { return !filter || paneText(i).indexOf(filter) >= 0 }
     function paneMatches(i) { return kindShown(i) && textMatches(i) }
     // While filtering, the first matching pane; otherwise the current workspace.
@@ -52,7 +57,16 @@ Item {
     function setExpanded(identity, open) { let values = Object.assign({}, expandedSpaces); values[identity] = open; expandedSpaces = values }
     // The agents the filters leave, for the agent commands and diagnostics.
     property var matches: []
-    function focusSearch() { sidebarFilter.forceActiveFocus(Qt.TabFocusReason) }
+    // The search field shows while it is in use: opened, focused or holding text.
+    property bool searchOpen: false
+    function focusSearch() { searchOpen = true; sidebarFilter.forceActiveFocus(Qt.TabFocusReason) }
+    readonly property bool kindMenuOpen: kindMenu.visible
+    readonly property bool newMenuOpen: newMenu.visible
+    function openMenu(menu, button, fromRight) {
+        menu.x = fromRight ? Math.max(8, button.x + button.width - menu.width) : button.x
+        menu.y = button.y + button.height + Design.space2xs
+        menu.open()
+    }
     function rebuildMatches() {
         const selected = host.agentIndices.filter(i => { const pane = host.panel(i); return pane && textMatches(i) })
         if (selected.length === matches.length && selected.every((value, index) => value === matches[index])) return
@@ -75,43 +89,54 @@ Item {
         scrollTo(row.y, row.height)
         row.button.forceActiveFocus(Qt.TabFocusReason)
     }
-    // A "new" action at the foot of the sidebar: a small icon (the kind filter's glyph
-    // with a plus), its name and chord in the tooltip (owner, 2026-11-12).
-    component FooterAction: ChromeButton {
-        id: action
-        property string label
-        property string chord
-        signal activated()
-        tones: host.chrome; hint: label; keys: chord; height: 28
-        Keys.onPressed: event => {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { action.activated(); event.accepted = true }
-            else event.accepted = false
+    // One quiet row (owner, 2026-11-15, after Herdr's sidebar): search and the
+    // kind filter on the left, "new" on the right. Four kind icons, a search
+    // field and three "new" icons stood here and at the foot before.
+    readonly property var kindNames: ({shells: "Shells", apps: "Apps", hosts: "Hosts", agents: "Agents"})
+    readonly property var kindIcons: ({shells: "shell", apps: "apps", hosts: "host", agents: "agents"})
+    readonly property string kind: kinds.length === 1 ? kinds[0] : ""
+    Item {
+        id: kindRow; x: 14; y: 12; width: parent.width - 28; height: 28
+        ChromeButton {
+            id: searchButton; objectName: "navigationSearchButton"; height: 28; tones: host.chrome; iconName: "search"; focusPolicy: Qt.NoFocus
+            hint: "Filter workspaces and panes"; selected: sidebarFilter.visible
+            onClicked: { if (sidebarFilter.visible) { sidebarFilter.clear(); navigation.searchOpen = false; navigation.focusFirstRow() } else navigation.focusSearch() }
         }
-        onClicked: action.activated()
-    }
-    // No rail (owner, 2026-11-12): the kind filters head the panel, one kind at
-    // a time; the shown kind again shows every pane.
-    component KindButton: ChromeButton {
-        required property string kind
-        tones: host.chrome; height: 28; selected: navigation.kindOn(kind); onClicked: host.toggleKind(kind)
-    }
-    Row {
-        id: kindRow; x: 18; y: 12; spacing: Design.spaceXs
-        KindButton { objectName: "shellsButton"; kind: "shells"; iconName: "shell"; hint: "Shells" }
-        KindButton { objectName: "appsButton"; kind: "apps"; iconName: "apps"; hint: "Apps" }
-        KindButton { objectName: "hostsButton"; kind: "hosts"; iconName: "host"; hint: "Hosts" }
-        KindButton {
-            objectName: "agentsButton"; kind: "agents"; iconName: "agents"
-            hint: host.waitingCount ? "Agents · " + host.waitingCount + " need input (last reports)" : "Agents"
-            Rectangle {
-                x: 19; y: -4; width: 16; height: 16; radius: 8; visible: host.waitingCount > 0; color: host.chrome.waiting
-                Text { anchors.centerIn: parent; text: host.waitingCount; color: host.chrome.background; font.pixelSize: Design.textCaption }
-            }
+        ChromeButton {
+            id: kindButton; objectName: "kindFilterButton"; anchors.left: searchButton.right; anchors.leftMargin: Design.spaceXs; height: 28; tones: host.chrome
+            // The funnel at rest; a chosen kind shows as its own icon, selected.
+            iconName: navigation.kind ? navigation.kindIcons[navigation.kind] : "filter"; selected: navigation.kind.length > 0
+            hint: navigation.kind ? "Showing " + navigation.kindNames[navigation.kind].toLocaleLowerCase() + " only" : "Show one kind of pane"
+            onClicked: navigation.openMenu(kindMenu, kindButton, false)
         }
+        ChromeButton {
+            id: newButton; objectName: "newButton"; anchors.right: parent.right; height: 28; tones: host.chrome; iconName: "plus"
+            hint: "New workspace, application or host pane"
+            onClicked: navigation.openMenu(newMenu, kindRow, true)
+        }
+    }
+    ChromeMenu {
+        id: kindMenu; tones: host.chrome; implicitWidth: 200
+        ChromeMenuItem { objectName: "allPanesItem"; tones: host.chrome; text: "All panes"; checkable: true; checked: !navigation.kind; onTriggered: if (navigation.kind) host.toggleKind(navigation.kind) }
+        ChromeMenuItem { objectName: "shellsButton"; tones: host.chrome; text: "Shells"; checkable: true; checked: navigation.kind === "shells"; onTriggered: host.toggleKind("shells") }
+        ChromeMenuItem { objectName: "appsButton"; tones: host.chrome; text: "Apps"; checkable: true; checked: navigation.kind === "apps"; onTriggered: host.toggleKind("apps") }
+        ChromeMenuItem { objectName: "hostsButton"; tones: host.chrome; text: "Hosts"; checkable: true; checked: navigation.kind === "hosts"; onTriggered: host.toggleKind("hosts") }
+        ChromeMenuItem {
+            objectName: "agentsButton"; tones: host.chrome; checkable: true; checked: navigation.kind === "agents"
+            text: host.waitingCount ? "Agents · " + host.waitingCount + " need input" : "Agents"; onTriggered: host.toggleKind("agents")
+        }
+    }
+    ChromeMenu {
+        id: newMenu; tones: host.chrome; implicitWidth: 216
+        ChromeMenuItem { objectName: "newWorkspaceButton"; tones: host.chrome; text: "New workspace…"; keyHint: studyShortcuts.labels["new-workspace"] || ""; enabled: host.canCreateWorkspace; onTriggered: host.newWorkspace() }
+        ChromeMenuItem { objectName: "addApplicationsButton"; tones: host.chrome; text: "Add applications…"; keyHint: studyShortcuts.labels["apps"] || ""; enabled: host.spaces.length > 0; onTriggered: host.openCatalog() }
+        ChromeMenuItem { objectName: "newHostButton"; tones: host.chrome; text: "New host pane…"; keyHint: studyShortcuts.labels["new-host"] || ""; onTriggered: host.newHost() }
     }
     Item { id: header; x: 14; y: kindRow.y + kindRow.height + Design.spaceM; width: 0; height: 0 }
     ContextSearch {
         id: sidebarFilter; objectName: "navigationFilter"; x: 14; y: header.y; width: parent.width - 28; tones: host.chrome
+        visible: navigation.searchOpen || text.length > 0
+        onActiveFocusChanged: if (!activeFocus && !text.length) navigation.searchOpen = false
         placeholderText: "Filter workspaces and panes…"
         Accessible.name: "Filter workspaces and panes by name, program, folder or agent"
         onStepRequested: direction => navigation.focusFirstRow()
@@ -119,8 +144,8 @@ Item {
         onEscapePressed: { if (text.length) clear(); else navigation.escapeSearch() }
     }
     Flickable {
-        id: list; x: 14; y: sidebarFilter.y + sidebarFilter.height + 12
-        width: parent.width - 28; height: Math.max(0, createFooter.y - y - 12)
+        id: list; x: 14; y: sidebarFilter.visible ? sidebarFilter.y + sidebarFilter.height + 12 : header.y
+        width: parent.width - 28; height: Math.max(0, pinButton.y - y - 12)
         clip: true; contentHeight: body.height; boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
         Column {
@@ -192,9 +217,15 @@ Item {
                         waiting: host.workspaceWaitingCounts[parent.index] || 0
                         dirty: workspaceRow.allPanes.some(i => { const pane = host.panel(i); return pane && !!pane.facts.dirty })
                         // The branch of a linked worktree one of its panes is in.
-                        branch: { for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && pane.facts.worktree) return pane.facts.branch || pane.facts.worktree } return "" }
+                        // Otherwise the branch of the panes in the workspace's own folder,
+                        // which no longer repeat it on their rows.
+                        branch: {
+                            for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && pane.facts.worktree) return pane.facts.branch || pane.facts.worktree }
+                            for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && navigation.atHome(pane, workspaceRow.index) && pane.facts.branch) return pane.facts.branch }
+                            return ""
+                        }
                         // A closed workspace previews its panes in the tooltip.
-                        hint: text + (branch ? " · worktree " + branch : "") + " · " + trailingText + " terminals" + (waiting ? " · " + waiting + " agents need input (last reports)" : "") + (dirty ? " · uncommitted changes" : "")
+                        hint: text + (branch ? (workspaceRow.allPanes.some(i => { const pane = host.panel(i); return pane && pane.facts.worktree }) ? " · worktree " : " · ") + branch : "") + " · " + trailingText + " terminals" + (waiting ? " · " + waiting + " agents need input (last reports)" : "") + (dirty ? " · uncommitted changes" : "")
                             + (workspaceRow.expanded ? "" : workspaceRow.allPanes.slice(0, 8).map(i => { const identity = host.paneIdentity(host.panel(i)); return "\n" + [identity.name, identity.place].filter(part => part).join(" · ") }).join("")
                                 + (workspaceRow.allPanes.length > 8 ? "\n…" : ""))
                         onClicked: host.chooseWorkspace(parent.index)
@@ -228,7 +259,9 @@ Item {
                                 // The program leads and the folder follows, as in pane headers;
                                 // without a program name the folder leads.
                                 kindIcon: identity.icon; title: identity.name || identity.place; dirty: identity.dirty
-                                detail: identity.name ? identity.place : ""      // the place already names repository and branch
+                                // The place names repository and branch. A pane in its workspace's own
+                                // folder leaves it out: the workspace's row says it once.
+                                detail: identity.name && !navigation.atHome(pane, workspaceRow.index) ? identity.place : ""
                                 // A working agent is the plain foreground: the accent marks only focus and selection.
                                 iconTone: kind === "agent" ? (facts.needs_input ? "waiting" : facts.state === "Ready" ? "ready" : "foreground")
                                     : kind === "app" ? (pane && pane.appStopped ? "waiting" : "ready") : "muted"
@@ -268,28 +301,12 @@ Item {
             }
         }
     }
-    // The pin at the foot's right: pinned, the sidebar keeps its column.
+    // The pin alone at the foot: pinned, the sidebar keeps its column.
     ChromeButton {
-        objectName: "navigationPin"; anchors.right: parent.right; anchors.rightMargin: 18; y: createFooter.y; height: 28
+        id: pinButton; objectName: "navigationPin"; x: 14; y: parent.height - height - 14; height: 28
         tones: host.chrome; iconName: "pin"; selected: host.navigationPinned
         enabled: host.width >= 920 || host.navigationPinned
         hint: host.navigationPinned ? "Unpin navigation" : host.width < 920 ? "Widen the window to pin navigation" : "Pin navigation"
         onClicked: host.toggleNavigationPin()
-    }
-    // The "new" actions, each with its chord.
-    Row {
-        id: createFooter; x: 18; y: parent.height - height - 14; spacing: Design.spaceXs
-        FooterAction {
-            objectName: "newWorkspaceButton"; iconName: "workspaces-add"; label: "New workspace…"; chord: studyShortcuts.labels["new-workspace"] || ""; enabled: host.canCreateWorkspace
-            onActivated: host.newWorkspace()
-        }
-        FooterAction {
-            id: addApplications; objectName: "addApplicationsButton"; iconName: "apps-add"; label: "Add applications…"; chord: studyShortcuts.labels["apps"] || ""; enabled: host.spaces.length > 0
-            onActivated: host.openCatalog()
-        }
-        FooterAction {
-            objectName: "newHostButton"; iconName: "host-add"; label: "New host pane…"; chord: studyShortcuts.labels["new-host"] || ""
-            onActivated: host.newHost()
-        }
     }
 }

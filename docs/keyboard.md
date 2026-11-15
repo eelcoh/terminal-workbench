@@ -201,7 +201,7 @@ part of platform acceptance.
 
 ## Minimal chrome input
 
-The sidebar toggle opens the sidebar; its kind icons filter it (the rail did until 2026-11-12). Temporary drawers own keyboard/pointer input
+The sidebar toggle opens the sidebar; its filter button's menu shows one kind of pane (four kind icons until 2026-11-15, the rail until 2026-11-12). Temporary drawers own keyboard/pointer input
 until selection, Escape or outside-click dismissal; they do not resize PTYs.
 Pin keeps the panel visible and changes terminal estate. Tab/Shift+Tab and arrows
 navigate drawer controls. Menu items support arrows, Tab/Shift+Tab, Enter/Space,

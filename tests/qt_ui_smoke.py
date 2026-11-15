@@ -492,7 +492,13 @@ while True:
         def kind_button(kind):
             if not (data()['drawer_open'] or data()['navigation_docked']):
                 click(*settled_point(lambda d:d['workspaces_button']));wait_until(lambda:data()['drawer_open']);time.sleep(.3)
-            click(*settled_point(lambda d:d[kind+'_button']))
+            # The kinds are items of the filter button's menu.
+            click(*settled_point(lambda d:d['kind_filter_button']));wait_until(lambda:data()['kind_menu_open']);time.sleep(.3)
+            click(*settled_point(lambda d:d[kind+'_button']));wait_until(lambda:not data()['kind_menu_open'])
+        def new_item(name):
+            # New workspace, Add applications and New host pane are items of the plus button's menu.
+            click(*settled_point(lambda d:d['new_button']));wait_until(lambda:data()['new_menu_open']);time.sleep(.3)
+            click(*settled_point(lambda d:d[name]))
         # Pinning reserves layout space; navigation stays usable without modal focus.
         nav_sizes=sizes();nav_instances=[p['instance'] for p in data()['panes']]
         # The workspace name in the title opens every workspace, unfiltered, with its panes.
@@ -506,8 +512,8 @@ while True:
         assert data()['navigation_docked'] and not data()['drawer_open']
         key('super+alt+Up');wait_until(lambda:data()['workspace']==0 and data()['panes'][0]['focus'])
         # The Agents filter is always on the rail; Commands also opens it.
-        assert data()['agents_visible']
-        command_search('Show agents');key('Return');wait_until(lambda:data()['navigation_section']=='agents' and data()['agents_visible'])
+        assert data()['kind_filter_button']
+        command_search('Show agents');key('Return');wait_until(lambda:data()['navigation_section']=='agents')
         assert not data()['overview'] and not data()['navigation_agent_indices']
         capture('navigation-agents-empty.png')
         # Kind icons filter one workspace view, one kind at a time; the shown kind again, or All panes, clears it.
@@ -1234,7 +1240,7 @@ while True:
         # Failed Create keeps fields editable; replace the invalid folder in place.
         key('Escape');wait_until(lambda:not data()['creation_open'])
         click(*settled_point(lambda d:d['workspaces_button']));wait_until(lambda:data()['drawer_open']);time.sleep(.3);capture('chrome-workspaces.png')
-        click(*settled_point(lambda d:d['new_workspace_button']));wait_until(lambda:data()['creation_open']);time.sleep(.3)
+        new_item('new_workspace_button');wait_until(lambda:data()['creation_open']);time.sleep(.3)
         assert data()['name_focus'],'closing the drawer stole dialog focus'
         typed('Project test');key('Tab');key('ctrl+a');typed(str(root/'missing'/'nested'))
         picker_catalog=workspace_catalog.load(root)
@@ -1750,7 +1756,7 @@ while True:
             open_catalog();typed(text);wait_until(lambda:data()['catalog_current']==app_id);key('Return')
         kind_button('apps');wait_until(lambda:data()['drawer_open'] and data()['navigation_section']=='apps' and data()['add_applications'] and not data()['navigation_first_app'])
         capture('apps-panel-empty.png')
-        click(*settled_point(lambda d:d['add_applications']));wait_until(lambda:data()['catalog_open'] and not data()['apps_checking'] and data()['catalog_count']>100)
+        new_item('add_applications');wait_until(lambda:data()['catalog_open'] and not data()['apps_checking'] and data()['catalog_count']>100)
         capture('app-catalog.png')
         typed('Echo app');wait_until(lambda:data()['catalog_current']=='echo' and data()['catalog_action_text']=='Open');key('Return')
         wait_until(lambda:app_pane('echo') and app_pane('echo')['ready'] and 'WB_APP_READY' in app_pane('echo')['text'] and app_pane('echo')['focus'])

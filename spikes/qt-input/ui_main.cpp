@@ -207,12 +207,13 @@ int main(int argc,char **argv) {
             }
             const auto *searchPopup=window->findChild<QObject *>("terminalSearchPopup");
             const auto *searchController=searchPopup ? searchPopup->property("controller").value<QObject *>() : nullptr;
-            const auto *createButton=window->findChild<QQuickItem *>("newWorkspaceButton");
-            const auto createPoint=createButton->mapToScene(QPointF(createButton->width()/2,createButton->height()/2));
             const auto center=[window](const char *name){const QQuickItem *item=window->findChild<QQuickItem *>(name);
                 if(!item) { QList<QQuickItem *> items{window->contentItem()};while(!items.isEmpty()) {auto *candidate=items.takeLast();if(candidate->objectName()==QLatin1String(name)){item=candidate;break;}items.append(candidate->childItems());} }
                 if(!item)return QJsonArray();
                 const auto point=item->mapToScene(QPointF(item->width()/2,item->height()/2));return QJsonArray{point.x(),point.y()};};
+            // The search field while it shows, otherwise the button that opens it.
+            const auto *navigationField=window->findChild<QQuickItem *>("navigationFilter");
+            const auto navigationSearch=center(navigationField && navigationField->isVisible() ? "navigationFilter" : "navigationSearchButton");
             const auto box=[window](const char *name){const auto *item=window->findChild<QQuickItem *>(name);const auto rect=item->mapRectToScene(item->boundingRect());return QJsonArray{rect.left(),rect.top(),rect.right(),rect.bottom()};};
             QJsonArray folderChoices;QJsonArray folderAccept;QJsonArray folderList;QJsonArray navigationAgents;QJsonArray navigationPanes;QJsonArray keyChips;QJsonArray welcomeApps;QJsonArray navigationHosts;QJsonArray navigationHostPanes;QJsonArray navigationWorkspaces;bool folderMoving=false;
             // Sidebar pane rows by kind (agents, apps, hosts), in order, and the first agent's details button.
@@ -350,14 +351,14 @@ int main(int argc,char **argv) {
                 {"creation_open",window->property("creationOpen").toBool()},
                 {"navigation_pinned",window->property("navigationPinned").toBool()},{"navigation_docked",window->property("navigationDocked").toBool()},
                 {"navigation_agent_labels",navigationAgents},{"navigation_panes",navigationPanes},{"key_chips",keyChips},{"welcome_apps",welcomeApps},{"navigation_hosts",navigationHosts},{"navigation_host_panes",navigationHostPanes},{"hosts_button",center("hostsButton")},{"host_choice_0",center("hostChoice0")},{"add_host_button",center("addHostButton")},{"host_chooser_open",window->property("hostChooserOpen").toBool()},{"focus_item",window->activeFocusItem()?window->activeFocusItem()->objectName():QString()},{"focus_chain",[window]{QString chain;for(auto *item=window->activeFocusItem();item;item=item->parentItem())chain+=QString(item->metaObject()->className())+":"+item->objectName()+(item->isVisible()?"":"(hidden)")+" < ";return chain;}()},{"new_host_button",center("newHostButton")},{"remove_host_1",center("removeHost1")},
-                {"host_dialog_open",window->property("hostDialogOpen").toBool()},{"host_suggestion_0",center("hostSuggestion0")},{"save_host_button",center("saveHostButton")},{"saved_hosts",QJsonArray::fromVariantList(hosts.saved())},{"host_reachability",QJsonObject::fromVariantMap(hosts.reachability())},{"navigation_workspace_rows",navigationWorkspaces},{"title_workspace_button",center("workspaceButton")},{"navigation_filter",center("navigationFilter")},{"expand_workspace_0",center("expandWorkspace0")},{"expand_workspace_1",center("expandWorkspace1")},{"navigation_section",window->property("navigationSection").toString()},{"navigation_pin",center("navigationPin")},
-                {"navigation_search",center("navigationFilter")},{"navigation_search_focus",window->property("navigationSearchFocused").toBool()},
+                {"host_dialog_open",window->property("hostDialogOpen").toBool()},{"host_suggestion_0",center("hostSuggestion0")},{"save_host_button",center("saveHostButton")},{"saved_hosts",QJsonArray::fromVariantList(hosts.saved())},{"host_reachability",QJsonObject::fromVariantMap(hosts.reachability())},{"navigation_workspace_rows",navigationWorkspaces},{"title_workspace_button",center("workspaceButton")},{"navigation_filter",navigationSearch},{"expand_workspace_0",center("expandWorkspace0")},{"expand_workspace_1",center("expandWorkspace1")},{"navigation_section",window->property("navigationSection").toString()},{"navigation_pin",center("navigationPin")},
+                {"navigation_search",navigationSearch},{"kind_filter_button",center("kindFilterButton")},{"kind_menu_open",window->property("kindMenuOpen").toBool()},{"new_button",center("newButton")},{"new_menu_open",window->property("newMenuOpen").toBool()},{"navigation_search_focus",window->property("navigationSearchFocused").toBool()},
                 {"navigation_matches",QJsonArray::fromVariantList(listProperty(window,"navigationMatches"))},
                 
                 {"navigation_agents",center("navigationAgents")},{"navigation_agent_indices",QJsonArray::fromVariantList(listProperty(window,"agentIndices"))},
                 {"navigation_first_agent",navigationAgentPoints.isEmpty()?QJsonValue(QJsonArray()):navigationAgentPoints.at(0)},{"navigation_workspace_1",center("navigationWorkspace1")},
                 {"drawer_open",window->property("drawerOpen").toBool()},{"name_focus",window->property("nameFocused").toBool()},
-                {"new_workspace_button",QJsonArray{createPoint.x(),createPoint.y()}},
+                {"new_workspace_button",center("newWorkspaceButton")},
                 {"terminal_search_match_case",center("terminalSearchMatchCase")},{"terminal_search_whole_word",center("terminalSearchWholeWord")},
                 {"terminal_search_open",window->property("terminalSearchOpen").toBool()},{"terminal_search_focus",window->property("terminalSearchFocused").toBool()},
                 {"terminal_search_state",searchController ? QJsonObject::fromVariantMap(searchController->property("state").toMap()) : QJsonObject()},
