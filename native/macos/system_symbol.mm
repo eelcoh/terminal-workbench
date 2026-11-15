@@ -25,8 +25,9 @@ QImage bandSystemSymbol(const QString &name, const QColor &color, const QSize &p
     @autoreleasepool {
         NSImage *image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
         if (!image) return {};
-        // The bitmap context below is one unit per device pixel.
-        image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pixels.height() * 0.78 weight:NSFontWeightMedium]];
+        // The bitmap context below is one unit per device pixel. Regular weight:
+        // medium read as heavy beside other Mac apps' icons (owner, 2026-11-15).
+        image = [image imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:pixels.height() * 0.78 weight:NSFontWeightRegular]];
         QImage result(pixels, QImage::Format_RGBA8888_Premultiplied);
         result.fill(Qt::transparent);
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);

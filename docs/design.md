@@ -318,10 +318,20 @@ four kind filters with a badge, an always-present search field, and three
 - The three "new" icons are one plus with a menu (New workspace…, Add
   applications…, New host pane…) with their chords.
 - The pin is alone at the foot.
-- A pane in its workspace's own folder no longer repeats folder and branch
-  on its row; the workspace's row shows the branch once (a linked worktree's
-  as before). Panes elsewhere, and host panes, keep their place. The tooltip
-  and the pane header still have it.
+- A pane's row names one kind of place: the repository, or outside one the
+  folder (owner, 2026-11-15, on seeing a path on one row, a repository on
+  the next and nothing on a third). The branch is in the pane header and
+  the tooltip. A first version left the place out for panes in their
+  workspace's own folder; that was the "nothing". Host panes keep their
+  destination.
+
+- A running app's icon is muted like a shell's, as in its pane header (it
+  was green, the "ready" tone, for every running app); a stopped app stays
+  in the waiting tone. Color in the sidebar is now only an agent's state, a
+  stopped app and uncommitted changes.
+
+The SF Symbols are drawn at regular weight (medium before): the owner found
+Band's icons heavy beside Claude's desktop app.
 
 New icons: "search" and "filter" (SF Symbols `magnifyingglass` and
 `line.3.horizontal.decrease` on macOS). Built and packaged on the Mac; unseen

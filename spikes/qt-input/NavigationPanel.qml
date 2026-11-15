@@ -38,11 +38,6 @@ Item {
         const pane = host.panel(i), identity = host.paneIdentity(pane)
         return [identity.name, identity.place, pane ? host.spaces[pane.spaceIndex] : "", pane ? pane.facts.agent || "" : ""].join(" ").toLocaleLowerCase()
     }
-    // Whether a local pane sits in its workspace's own folder.
-    function atHome(pane, space) {
-        if (!pane || !pane.facts.cwd || host.paneIdentity(pane).kind === "host") return false
-        return pane.facts.cwd === host.directories[space]
-    }
     function textMatches(i) { return !filter || paneText(i).indexOf(filter) >= 0 }
     function paneMatches(i) { return kindShown(i) && textMatches(i) }
     // While filtering, the first matching pane; otherwise the current workspace.
@@ -217,15 +212,9 @@ Item {
                         waiting: host.workspaceWaitingCounts[parent.index] || 0
                         dirty: workspaceRow.allPanes.some(i => { const pane = host.panel(i); return pane && !!pane.facts.dirty })
                         // The branch of a linked worktree one of its panes is in.
-                        // Otherwise the branch of the panes in the workspace's own folder,
-                        // which no longer repeat it on their rows.
-                        branch: {
-                            for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && pane.facts.worktree) return pane.facts.branch || pane.facts.worktree }
-                            for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && navigation.atHome(pane, workspaceRow.index) && pane.facts.branch) return pane.facts.branch }
-                            return ""
-                        }
+                        branch: { for (const i of workspaceRow.allPanes) { const pane = host.panel(i); if (pane && pane.facts.worktree) return pane.facts.branch || pane.facts.worktree } return "" }
                         // A closed workspace previews its panes in the tooltip.
-                        hint: text + (branch ? (workspaceRow.allPanes.some(i => { const pane = host.panel(i); return pane && pane.facts.worktree }) ? " · worktree " : " · ") + branch : "") + " · " + trailingText + " terminals" + (waiting ? " · " + waiting + " agents need input (last reports)" : "") + (dirty ? " · uncommitted changes" : "")
+                        hint: text + (branch ? " · worktree " + branch : "") + " · " + trailingText + " terminals" + (waiting ? " · " + waiting + " agents need input (last reports)" : "") + (dirty ? " · uncommitted changes" : "")
                             + (workspaceRow.expanded ? "" : workspaceRow.allPanes.slice(0, 8).map(i => { const identity = host.paneIdentity(host.panel(i)); return "\n" + [identity.name, identity.place].filter(part => part).join(" · ") }).join("")
                                 + (workspaceRow.allPanes.length > 8 ? "\n…" : ""))
                         onClicked: host.chooseWorkspace(parent.index)
@@ -259,12 +248,14 @@ Item {
                                 // The program leads and the folder follows, as in pane headers;
                                 // without a program name the folder leads.
                                 kindIcon: identity.icon; title: identity.name || identity.place; dirty: identity.dirty
-                                // The place names repository and branch. A pane in its workspace's own
-                                // folder leaves it out: the workspace's row says it once.
-                                detail: identity.name && !navigation.atHome(pane, workspaceRow.index) ? identity.place : ""
+                                // Always the same kind of place (owner, 2026-11-15): the repository's
+                                // name, or outside one the folder; the branch stays in the pane header
+                                // and the tooltip. A host pane keeps its destination.
+                                detail: !identity.name ? "" : kind !== "host" && facts.repository ? facts.repository : identity.place
                                 // A working agent is the plain foreground: the accent marks only focus and selection.
+                                // A running app is muted like a shell, as in its pane header; green is an agent that is ready.
                                 iconTone: kind === "agent" ? (facts.needs_input ? "waiting" : facts.state === "Ready" ? "ready" : "foreground")
-                                    : kind === "app" ? (pane && pane.appStopped ? "waiting" : "ready") : "muted"
+                                    : kind === "app" && pane && pane.appStopped ? "waiting" : "muted"
                                 onClicked: host.choosePane(modelData)
                                 ChromeButton {
                                     objectName: "navigationAgentInfo" + paneRow.modelData; z: 2; visible: paneRow.kind === "agent"
