@@ -24,7 +24,7 @@
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(arrange) name:NSViewFrameDidChangeNotification object:_scroll];
     self.view = _scroll;
 }
-- (NSArray<PaneCard *> *)cards { return _current < 0 ? @[] : self.workspaces[_current].cards; }
+- (NSArray<PaneCard *> *)cards { return _current < 0 ? @[] : (self.workspaces[_current].cards ?: @[]); }
 - (NSArray<PaneCard *> *)allCards {
     NSMutableArray *all = [NSMutableArray new];
     for (Workspace *workspace in self.workspaces) if (workspace.cards) [all addObjectsFromArray:workspace.cards];
@@ -39,11 +39,43 @@
     _document.frame = NSMakeRect(0, 0, MAX(visible.width, x), visible.height);
 }
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
-- (PaneCard *)cardFor:(Pane *)pane {
+- (PaneCard *)cardFor:(Pane *)pane in:(Workspace *)workspace {
     PaneCard *card = [[PaneCard alloc] initWithPane:pane];
-    card.theme = self.workspaces[_current].theme;
+    card.theme = workspace.theme;
     card.terminal.owner = self;
     return card;
+}
+- (PaneCard *)cardForPane:(Pane *)pane { for (PaneCard *card in self.allCards) if (card.pane == pane) return card; return nil; }
+- (PaneCard *)focusedCard { for (PaneCard *card in self.cards) if (card.focused) return card; return nil; }
+- (void)leave:(PaneCard *)card { [card.terminal stop]; [card removeFromSuperview]; [card.pane stopWatching]; }
+
+- (void)setWorkspaces:(NSArray<Workspace *> *)next {
+    Workspace *shown = _current >= 0 ? _workspaces[_current] : nil;
+    const NSInteger focused = self.focusedIndex;
+    NSMutableDictionary<NSValue *, PaneCard *> *cards = [NSMutableDictionary new];
+    for (PaneCard *card in self.allCards) cards[[NSValue valueWithNonretainedObject:card.pane]] = card;
+    // A workspace that has been shown keeps a card per pane, in the catalog's
+    // order; a pane that moved in from elsewhere brings its card along.
+    for (Workspace *workspace in next) {
+        if (!workspace.cards && workspace != shown) continue;
+        NSMutableArray<PaneCard *> *kept = [NSMutableArray new];
+        for (Pane *pane in workspace.panes) {
+            NSValue *key = [NSValue valueWithNonretainedObject:pane];
+            PaneCard *card = cards[key] ?: [self cardFor:pane in:workspace];
+            [cards removeObjectForKey:key];
+            card.theme = workspace.theme;
+            [kept addObject:card];
+        }
+        workspace.cards = kept;
+    }
+    for (PaneCard *card in cards.allValues) [self leave:card];
+    _workspaces = next;
+    for (NSView *view in [_document.subviews copy]) [view removeFromSuperview];
+    _current = -1;
+    const NSUInteger index = shown ? [next indexOfObjectIdenticalTo:shown] : NSNotFound;
+    if (!next.count) { if (self.changed) self.changed(); return; }
+    [self showWorkspace:index == NSNotFound ? 0 : index];
+    if (!self.focusedCard) [self focusPane:MAX(0, MIN(focused, NSInteger(self.cards.count) - 1))];
 }
 // Other workspaces' cards leave the strip but keep their attachment.
 - (void)showWorkspace:(NSInteger)index {
@@ -53,7 +85,7 @@
     Workspace *workspace = self.workspaces[index];
     if (!workspace.cards) {
         workspace.cards = [NSMutableArray new];
-        for (Pane *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane]];
+        for (Pane *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane in:workspace]];
     }
     for (PaneCard *card in workspace.cards) [_document addSubview:card];
     // The ground under the cards is a step from the workspace's background
@@ -72,10 +104,33 @@
     Workspace *workspace = self.workspaces[_current];
     Pane *pane = [Pane new];
     [workspace.panes addObject:pane];
-    PaneCard *card = [self cardFor:pane];
+    PaneCard *card = [self cardFor:pane in:workspace];
     [workspace.cards addObject:card]; [_document addSubview:card];
     [self arrange];
     [self focusPane:workspace.cards.count - 1];
+}
+- (void)removeFocusedPane {
+    PaneCard *card = self.focusedCard;
+    if (_current < 0 || !card) return;
+    Workspace *workspace = self.workspaces[_current];
+    const NSInteger index = [workspace.cards indexOfObjectIdenticalTo:card];
+    [workspace.cards removeObject:card]; [workspace.panes removeObject:card.pane];
+    [self leave:card];
+    [self arrange];
+    [self focusPane:MAX(0, MIN(index, NSInteger(workspace.cards.count) - 1))];
+    if (self.changed) self.changed();
+}
+- (void)showPane:(Pane *)pane {
+    for (NSUInteger w = 0; w < self.workspaces.count; ++w) {
+        const NSUInteger index = [self.workspaces[w].panes indexOfObjectIdenticalTo:pane];
+        if (index == NSNotFound) continue;
+        [self showWorkspace:w];
+        [self focusPane:index];
+        return;
+    }
+}
+- (void)terminalWantsNewShell:(TerminalView *)terminal {
+    for (PaneCard *card in self.allCards) if (card.terminal == terminal && self.wantsNewShell) self.wantsNewShell(card.pane);
 }
 - (void)focusPane:(NSInteger)index {
     NSArray<PaneCard *> *cards = self.cards;

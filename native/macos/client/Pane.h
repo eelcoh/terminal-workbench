@@ -7,6 +7,7 @@
 // another window has is described all the same. Presentation follows the Qt
 // client: the program leads, the place follows.
 @interface Pane : NSObject
+@property NSString *identity;    // the terminal's ID in the catalog; nil for a disposable pane
 @property NSString *savedName;   // the catalog's name, shown until the runtime answers
 @property NSString *socket;      // the session socket; nil until a disposable runtime exists
 @property NSString *appId;       // an app pane's ID, or nil

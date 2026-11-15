@@ -436,6 +436,21 @@ The sidebar stays the system's own while the panes take their theme (owner,
 2026-11-15): no tint, no theme colors in the source list. An agent's state
 there uses the system's orange and green.
 
+The client's fourth step (2026-11-15): management. `SessionService` sends
+the service one JSON request per connection and names back the runtime and
+folder the service was started with (from `health`), as the service
+requires of a changing request. The window keeps no catalog of its own: a
+change is asked, and the catalog in the answer replaces the list, with the
+panes that remain keeping their card, attachment and facts. File has New
+Pane (Command+T), New Workspace… (Shift+Command+N, a folder chooser), Close
+Pane… (Command+W) and Close Workspace…; closing a running pane or a
+workspace asks first. A pane without a terminal says why and offers the one
+thing to do: Start New Shell when its runtime stopped, Move Here when
+another window has it. `just mac-client-test` now also starts a session
+service on a temporary state folder and drives new, close, a stopped shell,
+Move Here and workspaces against it; it leaves no process or file behind.
+The owner then used it on their own workspaces (2026-11-15): all good.
+
 Still not in the trial, so proven by nothing here: mouse reporting to
 programs, search, themes and per-terminal colors, config, creating, moving
 or closing anything, recovering stopped shells, agent state, pane names

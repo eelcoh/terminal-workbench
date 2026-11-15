@@ -57,6 +57,17 @@ Steps, in order:
    state is untested against a real agent.
 4. [ ] Management through the session service: new, close and move for
    panes and workspaces, and starting stopped shells.
+   *Done (2026-11-15):* New Pane, Close Pane, New Workspace (a folder
+   chooser) and Close Workspace, each a request to the service whose answer,
+   the new catalog, is what the window then shows; closing asks first. A
+   stopped pane offers Start New Shell, a pane another window has offers
+   Move Here (the runtime's takeover, only on that click). The window reads
+   the catalog again when it comes to the front. A second self-test drives
+   all of it against a service on a temporary state folder. *Open:* moving
+   and reordering panes, renaming, changing a workspace's folder, starting
+   all stopped shells at once, the client starting the service itself (it
+   needs Band to have run), and Band's own shortcuts (the menu has the
+   Mac's usual keys for now).
 5. [ ] By order of use: shortcuts and Commands, search, mouse reporting,
    apps, hosts, Overview, settings, the welcome.
 6. [ ] A `Band.app` without Qt, CI for it, accessibility of terminal

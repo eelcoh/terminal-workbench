@@ -25,40 +25,40 @@ static BandTheme savedTheme(NSString *state, id identity) {
     return theme;
 }
 
-NSArray<Workspace *> *BandSavedWorkspaces(NSString *state, NSString **error) {
-    sockaddr_un address{}; address.sun_family = AF_UNIX;
-    strlcpy(address.sun_path, [state stringByAppendingPathComponent:@"service.rpc"].fileSystemRepresentation, sizeof(address.sun_path));
-    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(fd); *error = @"The session service is not running; open Band once to start it."; return nil; }
-    timeval timeout{3, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    static const char request[] = "{\"protocol\":1,\"method\":\"catalog.read\"}\n";
-    NSMutableData *reply = [NSMutableData new];
-    if (write(fd, request, sizeof(request) - 1) == sizeof(request) - 1) {
-        char buffer[65536]; ssize_t count;
-        while ((count = read(fd, buffer, sizeof(buffer))) > 0) { [reply appendBytes:buffer length:count]; if (buffer[count - 1] == '\n') break; }
+NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString *state, NSArray<Workspace *> *previous) {
+    NSMutableDictionary<NSString *, Workspace *> *knownWorkspaces = [NSMutableDictionary new];
+    NSMutableDictionary<NSString *, Pane *> *knownPanes = [NSMutableDictionary new];
+    for (Workspace *workspace in previous) {
+        if (workspace.identity) knownWorkspaces[workspace.identity] = workspace;
+        for (Pane *pane in workspace.panes) if (pane.identity) knownPanes[pane.identity] = pane;
     }
-    close(fd);
-    NSDictionary *message = reply.length ? [NSJSONSerialization JSONObjectWithData:reply options:0 error:nil] : nil;
-    NSArray *entries = [message isKindOfClass:NSDictionary.class] ? message[@"data"][@"workspaces"] : nil;
-    if (![entries isKindOfClass:NSArray.class]) { *error = @"The session service gave no workspace catalog."; return nil; }
     NSMutableArray<Workspace *> *workspaces = [NSMutableArray new];
+    NSArray *entries = [catalog[@"workspaces"] isKindOfClass:NSArray.class] ? catalog[@"workspaces"] : @[];
     for (NSDictionary *entry in entries) {
-        Workspace *workspace = [Workspace new];
+        NSString *identity = entry[@"id"];
+        if (![entry isKindOfClass:NSDictionary.class] || ![identity isKindOfClass:NSString.class]) continue;
+        Workspace *workspace = knownWorkspaces[identity] ?: [Workspace new];
+        workspace.identity = identity;
         workspace.name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : @"Workspace";
-        workspace.theme = savedTheme(state, entry[@"id"]);
-        workspace.panes = [NSMutableArray new];
+        workspace.theme = savedTheme(state, identity);
+        NSMutableArray<Pane *> *panes = [NSMutableArray new];
         for (NSDictionary *terminal in entry[@"terminals"]) {
-            NSString *identity = terminal[@"id"], *name = terminal[@"name"];
-            if (![identity isKindOfClass:NSString.class]) continue;
-            Pane *pane = [Pane new];
+            NSString *terminalId = terminal[@"id"], *name = terminal[@"name"];
+            if (![terminalId isKindOfClass:NSString.class]) continue;
+            Pane *pane = knownPanes[terminalId];
+            if (!pane) {
+                pane = [Pane new];
+                pane.identity = terminalId;
+                pane.socket = [state stringByAppendingPathComponent:[terminalId stringByAppendingPathExtension:@"sock"]];
+            }
             pane.savedName = [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal";
-            pane.socket = [state stringByAppendingPathComponent:[identity stringByAppendingPathExtension:@"sock"]];
             NSDictionary *app = terminal[@"app"];
-            if ([app isKindOfClass:NSDictionary.class] && [app[@"id"] isKindOfClass:NSString.class]) pane.appId = app[@"id"];
+            pane.appId = [app isKindOfClass:NSDictionary.class] && [app[@"id"] isKindOfClass:NSString.class] ? app[@"id"] : nil;
             // Following a runtime's facts attaches nothing: every pane is described, in every workspace.
             [pane watch];
-            [workspace.panes addObject:pane];
+            [panes addObject:pane];
         }
+        workspace.panes = panes;
         [workspaces addObject:workspace];
     }
     return workspaces;

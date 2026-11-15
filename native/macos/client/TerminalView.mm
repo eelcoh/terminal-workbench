@@ -24,6 +24,8 @@
     size_t _snapshotSize;
     BOOL _restored;
     NSString *_status;
+    NSButton *_action;
+    BOOL _takeover;
     NSTask *_task;
     dispatch_source_t _source;
     int _fd;
@@ -82,6 +84,11 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_selection_gesture_event_new(nullptr, &_release, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
     ghostty_selection_gesture_new(nullptr, &_gesture);
     [self configureTerminal];
+    // What can be done about a terminal that is not here: start a new shell
+    // when its runtime stopped, or move it here from another window.
+    _action = [NSButton buttonWithTitle:@"" target:self action:@selector(act:)];
+    _action.controlSize = NSControlSizeSmall; _action.bezelStyle = NSBezelStyleRounded; _action.hidden = YES;
+    [self addSubview:_action];
     if (socket) { _socketPath = socket; [self connectAfter:95]; }
     else [self startRuntime];
     return self;
@@ -129,8 +136,10 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     if (connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
     // An ordinary attach with a snapshot (ATS1), never the takeover (ATM1): a
     // terminal another window has answers "a window is already attached".
-    static const char hello[] = "ATS1\nf64f4aca2c29b554d111b36c3d946a9bddd159ff";
-    if (write(_fd, hello, sizeof(hello) - 1) != sizeof(hello) - 1) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
+    // ATM1 is the takeover, sent only after the user's Move Here.
+    const std::string hello = std::string(_takeover ? "ATM1\n" : "ATS1\n") + "f64f4aca2c29b554d111b36c3d946a9bddd159ff";
+    _takeover = NO;
+    if (write(_fd, hello.data(), hello.size()) != ssize_t(hello.size())) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
     _source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, _fd, 0, dispatch_get_main_queue());
     __weak TerminalView *weak = self;
     dispatch_source_set_event_handler(_source, ^{ [weak readSocket]; });
@@ -138,10 +147,35 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 }
 
 - (void)fail:(NSString *)status {
+    // A shell that ended while attached has stopped like one found stopped.
+    if ([status isEqualToString:@"a window is already attached"]) status = @"Open in another window";
+    else if ([status isEqualToString:@"Disconnected"]) status = @"Stopped";
     _status = status; _live = NO;
     if (_source) { dispatch_source_cancel(_source); _source = nil; }
     if (_fd >= 0) { close(_fd); _fd = -1; }
+    [self showAction];
     self.needsDisplay = YES;
+}
+- (NSString *)status { return _live ? nil : _status; }
+- (void)showAction {
+    const BOOL elsewhere = [_status isEqualToString:@"Open in another window"], stopped = [_status isEqualToString:@"Stopped"] && !_task;
+    _action.hidden = _live || !(elsewhere || stopped);
+    _action.title = elsewhere ? @"Move Here" : @"Start New Shell";
+    [_action sizeToFit];
+    _action.frameOrigin = NSMakePoint(12, 34);
+}
+- (void)act:(id)sender {
+    if ([_status isEqualToString:@"Open in another window"]) [self attach:YES];
+    else [self.owner terminalWantsNewShell:self];
+}
+- (void)attach:(BOOL)takeover {
+    if (_source) { dispatch_source_cancel(_source); _source = nil; }
+    if (_fd >= 0) { close(_fd); _fd = -1; }
+    _inbox.clear(); _snapshot.clear(); _snapshotSize = 0; _restored = NO; _live = NO;
+    _status = @"Connecting…"; _takeover = takeover;
+    [self showAction];
+    self.needsDisplay = YES;
+    [self connectAfter:0];
 }
 
 // The runtime's snapshot becomes the terminal; live output follows it.
@@ -186,7 +220,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
         else if (kind == 2 && length == 4 && _restored) {
             _columns = (payload[0] << 8) | payload[1]; _lines = (payload[2] << 8) | payload[3];
             ghostty_terminal_resize(_terminal, _columns, _lines, 0, 0);
-        } else if (kind == 3 && _restored) { _live = YES; [self fitGrid]; }
+        } else if (kind == 3 && _restored) { _live = YES; [self showAction]; [self fitGrid]; }
         at += 5 + length;
     }
     _inbox.erase(_inbox.begin(), _inbox.begin() + at);
@@ -288,8 +322,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     [color(vt(_theme.background)) setFill]; NSRectFill(self.bounds);
     if (!_live) {
         // Why there is no terminal here: attached elsewhere, stopped, connecting.
-        NSString *status = [_status isEqualToString:@"a window is already attached"] ? @"Open in another window" : _status;
-        [status drawAtPoint:NSMakePoint(14, 10) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: NSColor.tertiaryLabelColor}];
+        [_status drawAtPoint:NSMakePoint(14, 10) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: NSColor.tertiaryLabelColor}];
         return;
     }
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));

@@ -4,6 +4,8 @@
 @class TerminalView;
 @protocol TerminalOwner
 - (void)terminalTookFocus:(TerminalView *)terminal;
+// The user asked for a new shell in a terminal whose runtime has stopped.
+- (void)terminalWantsNewShell:(TerminalView *)terminal;
 @end
 
 // One terminal: a runtime of its own, the socket, the VT state and the drawing.
@@ -15,6 +17,12 @@
 // socket nil: start a disposable runtime of its own, stopped by -stop.
 - (instancetype)initWithSocket:(NSString *)socket;
 - (void)stop;
+// Attach again: after a new shell was started, or with `takeover` to move a
+// terminal here from the window that has it (the user's Move Here).
+- (void)attach:(BOOL)takeover;
+// Why there is no terminal to show (stopped, open in another window,
+// connecting), or nil while it is live.
+@property(readonly) NSString *status;
 // For the self-test: a double click on a cell, and copy and paste through
 // a pasteboard of the caller's choice.
 - (void)doubleClickColumn:(int)column row:(int)row;

@@ -80,10 +80,13 @@ mac-client-build:
 mac-client *args: mac-client-build
     .local/build/mac-client/band-mac target/debug/band-session {{args}}
 
-# macOS: the native client's self-test on a disposable /bin/sh: attach, keys,
-# selection, copy, paste and composed text. Its window stays in the background.
+# macOS: the native client's self-tests, their window in the background: the
+# input paths on a disposable /bin/sh, then management (new, close, a stopped
+# shell, Move Here, workspaces) against a session service on a temporary
+# state folder of its own. Neither touches the owner's sessions.
 mac-client-test: mac-client-build
     .local/build/mac-client/band-mac target/debug/band-session --self-test
+    .local/build/mac-client/band-mac target/debug/band-session --service-test
 
 # Release artifact for this platform in dist/ (Band.app zip or Linux tar.gz).
 package:

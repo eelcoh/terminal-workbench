@@ -2,6 +2,7 @@
 #import "SidebarController.h"
 #import "StripController.h"
 #import "Workspace.h"
+#import "SessionService.h"
 #import "Common.h"
 #include <unistd.h>
 
@@ -9,11 +10,17 @@
     NSWindow *_window;
     StripController *_strip;
     SidebarController *_sidebar;
+    SessionService *_service;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *file = [[NSMenu alloc] initWithTitle:@"File"];
     [app addItemWithTitle:@"Quit Band" action:@selector(terminate:) keyEquivalent:@"q"];
+    // Provisional keys, the Mac's usual ones; Band's own shortcuts come with the shared shortcut settings.
     [file addItemWithTitle:@"New Pane" action:@selector(newPane:) keyEquivalent:@"t"];
+    [file addItemWithTitle:@"New Workspace…" action:@selector(newWorkspace:) keyEquivalent:@"N"];
+    [file addItem:NSMenuItem.separatorItem];
+    [file addItemWithTitle:@"Close Pane…" action:@selector(closePane:) keyEquivalent:@"w"];
+    [file addItemWithTitle:@"Close Workspace…" action:@selector(closeWorkspace:) keyEquivalent:@""];
     NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
     [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
     [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
@@ -23,9 +30,14 @@
     NSApp.mainMenu = bar;
 
     NSArray<Workspace *> *workspaces = nil;
-    if (self.state) {
+    if (self.serviceTest) {
+        _service = [[SessionService alloc] initWithState:self.state];
+        workspaces = @[];
+    } else if (self.state) {
         NSString *error = nil;
-        workspaces = BandSavedWorkspaces(self.state, &error);
+        _service = [[SessionService alloc] initWithState:self.state];
+        NSDictionary *catalog = [_service readCatalog:&error];
+        workspaces = catalog ? BandWorkspacesFromCatalog(catalog, self.state, nil) : nil;
         if (!workspaces.count) {
             NSAlert *alert = [NSAlert new];
             alert.messageText = @"No saved workspaces to show"; alert.informativeText = error ?: @"The catalog is empty.";
@@ -44,7 +56,9 @@
     _sidebar = [SidebarController new];
     _sidebar.strip = _strip;
     __weak SidebarController *sidebar = _sidebar;
+    __weak AppDelegate *weakSelf = self;
     _strip.changed = ^{ [sidebar reload]; };
+    _strip.wantsNewShell = ^(Pane *pane) { [weakSelf startNewShell:pane]; };
     NSSplitViewController *split = [NSSplitViewController new];
     NSSplitViewItem *side = [NSSplitViewItem sidebarWithViewController:_sidebar];
     side.minimumThickness = 200; side.maximumThickness = 320;
@@ -55,6 +69,7 @@
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     _window.contentViewController = split;
+    _window.delegate = self;
     _window.subtitle = self.state ? @"Band" : @"Band · disposable shells";
     _window.toolbarStyle = NSWindowToolbarStyleUnified; _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"band"];
@@ -64,11 +79,12 @@
     [_window center];
     // Test and snapshot runs stay behind the other windows and take no keys
     // from whoever is typing elsewhere.
-    if (self.snapshot || self.selfTest) [_window orderBack:nil];
+    if (self.snapshot || self.selfTest || self.serviceTest) [_window orderBack:nil];
     else { [_window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; }
     [_strip showWorkspace:0];
     [_strip focusPane:0];
-    if (self.selfTest) [self runSelfTest];
+    if (self.serviceTest) [self runServiceTest];
+    else if (self.selfTest) [self runSelfTest];
     else if (self.snapshot) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self writeSnapshot]; [NSApp terminate:nil]; });
 }
 
@@ -84,16 +100,80 @@
 }
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
+    else if (self.serviceTest) printf("PASS: session service in the Mac client: initial workspaces, new pane, close pane, a stopped shell and a new one, Move Here from another attachment, new workspace, close workspace\n");
     else printf("PASS: settings (theme text, config.conf theme and font), attach, keys, UTF-8 output, double-click selection, copy, paste, text input and the runtime's facts (program, folder) in the Mac client\n");
     if (self.snapshot) [self writeSnapshot];
     [self applicationWillTerminate:[NSNotification notificationWithName:NSApplicationWillTerminateNotification object:nil]];
+    if (self.serviceTest) [self endOwnService];
     exit(failure ? 1 : 0);
+}
+// The test's own state folder: every shell in it is stopped, then the
+// service, and the folder goes. Nothing of the owner's is touched.
+- (void)endOwnService {
+    for (Pane *pane in self.allPanes) [self runtime:@[@"stop", pane.socket]];
+    for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:self.state error:nil] ?: @[])
+        if ([file.pathExtension isEqualToString:@"sock"]) [self runtime:@[@"stop", [self.state stringByAppendingPathComponent:file]]];
+    if (self.ownService.running) { [self.ownService terminate]; [self.ownService waitUntilExit]; }
+    [NSFileManager.defaultManager removeItemAtPath:self.state error:nil];
+}
+- (void)runtime:(NSArray<NSString *> *)arguments {
+    NSTask *task = [NSTask new];
+    task.executableURL = [NSURL fileURLWithPath:BandRuntimePath]; task.arguments = arguments;
+    task.standardOutput = NSFileHandle.fileHandleWithNullDevice; task.standardError = NSFileHandle.fileHandleWithNullDevice;
+    if ([task launchAndReturnError:nil]) [task waitUntilExit];
 }
 - (void)wait:(NSString *)what until:(BOOL (^)(void))ready then:(void (^)(void))next { [self wait:what tries:0 until:ready then:next]; }
 - (void)wait:(NSString *)what tries:(int)tries until:(BOOL (^)(void))ready then:(void (^)(void))next {
     if (ready()) { next(); return; }
     if (tries > 200) { [self finishSelfTest:[@"timed out waiting for " stringByAppendingString:what]]; return; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self wait:what tries:tries + 1 until:ready then:next]; });
+}
+// Management against a session service of the test's own: what the service
+// seeds, a new pane and closing it, a shell that stops and a new one in its
+// place, moving a pane here from another attachment, and a workspace made
+// and closed. Confirmations are the user's; the test calls past them.
+- (PaneCard *)firstCard { return _strip.workspaces.firstObject.cards.firstObject; }
+- (void)runServiceTest {
+    __weak AppDelegate *weak = self;
+    [self perform:@"initialize" fields:nil then:^{
+        StripController *strip = self->_strip;
+        if (!strip.workspaces.count || !strip.workspaces.firstObject.panes.count) { [weak finishSelfTest:@"a fresh state folder got no workspace with a terminal"]; return; }
+        const NSUInteger panes = strip.workspaces.firstObject.panes.count, workspaces = strip.workspaces.count;
+        [weak wait:@"the first seeded terminal to attach" until:^BOOL { return weak.firstCard.terminal.live; } then:^{
+            [weak newPane:nil];
+            [weak wait:@"a new pane, attached and focused" until:^BOOL {
+                Workspace *first = strip.workspaces.firstObject;
+                return first.panes.count == panes + 1 && first.cards.lastObject.terminal.live && strip.focusedCard == first.cards.lastObject;
+            } then:^{
+                [weak closeSavedPane:strip.workspaces.firstObject.panes.lastObject];
+                [weak wait:@"the pane to close" until:^BOOL { return strip.workspaces.firstObject.panes.count == panes && strip.workspaces.firstObject.cards.count == panes; } then:^{
+                    Pane *pane = weak.firstCard.pane;
+                    [weak runtime:@[@"stop", pane.socket]];
+                    [weak wait:@"the stopped shell to show as stopped" until:^BOOL { return [weak.firstCard.terminal.status isEqualToString:@"Stopped"]; } then:^{
+                        [weak startNewShell:pane];
+                        [weak wait:@"a new shell in the stopped pane" until:^BOOL { return weak.firstCard.terminal.live; } then:^{
+                            // Another attachment takes the terminal, as a second window would; Move Here brings it back.
+                            TerminalView *other = [[TerminalView alloc] initWithSocket:pane.socket];
+                            [weak wait:@"a second attachment to be refused" until:^BOOL { return [other.status isEqualToString:@"Open in another window"]; } then:^{
+                                [other attach:YES];
+                                [weak wait:@"the pane to leave for the other attachment" until:^BOOL { return other.live && [weak.firstCard.terminal.status isEqualToString:@"Open in another window"]; } then:^{
+                                    [weak.firstCard.terminal attach:YES];
+                                    [weak wait:@"Move Here to bring the pane back" until:^BOOL { return weak.firstCard.terminal.live && [other.status isEqualToString:@"Open in another window"]; } then:^{
+                                        [other stop];
+                                        [weak createWorkspace:@"Trial" folder:weak.state];
+                                        [weak wait:@"a new workspace, shown" until:^BOOL { return strip.workspaces.count == workspaces + 1 && strip.current >= 0 && [strip.workspaces[strip.current].name isEqualToString:@"Trial"] && strip.focusedCard.terminal.live; } then:^{
+                                            [weak perform:@"workspace.close" fields:@{@"identity": strip.workspaces[strip.current].identity} then:nil];
+                                            [weak wait:@"the workspace to close" until:^BOOL { return strip.workspaces.count == workspaces && strip.current >= 0; } then:^{ [weak finishSelfTest:nil]; }];
+                                        }];
+                                    }];
+                                }];
+                            }];
+                        }];
+                    }];
+                }];
+            }];
+        }];
+    }];
 }
 // The shared settings code through the bridge: a Ghostty-format theme, and a
 // config.conf with a font and a bundled theme by name.
@@ -145,13 +225,97 @@
         }];
     }];
 }
-// New panes are for the disposable run only: the trial never changes the catalog.
-- (void)newPane:(id)sender { if (!self.state) [_strip addPane]; }
-- (BOOL)validateMenuItem:(NSMenuItem *)item { return item.action != @selector(newPane:) || !self.state; }
+// Management goes through the session service, which answers a change with
+// the new catalog; the window then shows what the service says. Disposable
+// shells have no catalog and are handled in the window alone.
+- (void)apply:(NSDictionary *)catalog { _strip.workspaces = BandWorkspacesFromCatalog(catalog, self.state, _strip.workspaces); }
+- (void)report:(NSString *)error {
+    if (self.serviceTest) { [self finishSelfTest:error]; return; }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"Band could not do that"; alert.informativeText = error;
+    [alert beginSheetModalForWindow:_window completionHandler:nil];
+}
+- (void)perform:(NSString *)method fields:(NSDictionary *)fields then:(void (^)(void))then {
+    [_service perform:method fields:fields completion:^(NSDictionary *catalog, NSString *error) {
+        if (!catalog) { [self report:error]; return; }
+        [self apply:catalog];
+        if (then) then();
+    }];
+}
+- (void)confirm:(NSString *)question detail:(NSString *)detail button:(NSString *)button then:(void (^)(void))then {
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = question; alert.informativeText = detail;
+    [alert addButtonWithTitle:button]; [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) { if (response == NSAlertFirstButtonReturn) then(); }];
+}
+- (NSSet<Pane *> *)allPanes {
+    NSMutableSet<Pane *> *panes = [NSMutableSet new];
+    for (Workspace *workspace in _strip.workspaces) [panes addObjectsFromArray:workspace.panes];
+    return panes;
+}
+- (void)newPane:(id)sender {
+    if (!self.state) { [_strip addPane]; return; }
+    if (_strip.current < 0) return;
+    NSSet<Pane *> *before = self.allPanes;
+    [self perform:@"terminal.create" fields:@{@"identity": _strip.workspaces[_strip.current].identity, @"title": @"Shell"} then:^{
+        for (Pane *pane in self.allPanes) if (![before containsObject:pane]) [self->_strip showPane:pane];
+    }];
+}
+- (void)closeSavedPane:(Pane *)pane { [self perform:@"terminal.close" fields:@{@"identity": pane.identity} then:nil]; }
+- (void)closePane:(id)sender {
+    PaneCard *card = _strip.focusedCard;
+    if (!card) return;
+    if (!self.state) { [_strip removeFocusedPane]; return; }
+    // A stopped pane has nothing left to lose.
+    if ([card.terminal.status isEqualToString:@"Stopped"]) { [self closeSavedPane:card.pane]; return; }
+    [self confirm:[NSString stringWithFormat:@"Close %@?", card.pane.name] detail:@"Its shell and the programs running in it stop." button:@"Close Pane" then:^{ [self closeSavedPane:card.pane]; }];
+}
+- (void)newWorkspace:(id)sender {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseDirectories = YES; panel.canChooseFiles = NO; panel.canCreateDirectories = YES;
+    panel.message = @"The folder a new workspace's shells start in"; panel.prompt = @"New Workspace";
+    [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response == NSModalResponseOK && panel.URL) [self createWorkspace:panel.URL.lastPathComponent folder:panel.URL.path];
+    }];
+}
+- (void)createWorkspace:(NSString *)name folder:(NSString *)folder {
+    NSSet<Workspace *> *before = [NSSet setWithArray:_strip.workspaces];
+    [self perform:@"workspace.create_at" fields:@{@"title": name, @"project_directory": folder} then:^{
+        for (NSUInteger i = 0; i < self->_strip.workspaces.count; ++i) if (![before containsObject:self->_strip.workspaces[i]]) { [self->_strip showWorkspace:i]; [self->_strip focusPane:0]; }
+    }];
+}
+- (void)closeWorkspace:(id)sender {
+    if (_strip.current < 0) return;
+    Workspace *workspace = _strip.workspaces[_strip.current];
+    [self confirm:[NSString stringWithFormat:@"Close the workspace %@?", workspace.name]
+        detail:[NSString stringWithFormat:@"Its %lu terminals close; their shells and the programs running in them stop.", (unsigned long)workspace.panes.count]
+        button:@"Close Workspace" then:^{ [self perform:@"workspace.close" fields:@{@"identity": workspace.identity} then:nil]; }];
+}
+// A stopped pane keeps its place and name; the new shell is a new process in the workspace's folder.
+- (void)startNewShell:(Pane *)pane {
+    [self perform:@"terminal.recover" fields:@{@"identity": pane.identity} then:^{
+        [pane watch];
+        [[self->_strip cardForPane:pane].terminal attach:NO];
+    }];
+}
+// Another window may have changed the catalog meanwhile; the service has no
+// subscription, so the window asks when it comes to the front.
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (!self.state || self.serviceTest) return;
+    SessionService *service = _service;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *error = nil;
+        NSDictionary *catalog = [service readCatalog:&error];
+        if (catalog) dispatch_async(dispatch_get_main_queue(), ^{ [self apply:catalog]; });
+    });
+}
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(newWorkspace:) || item.action == @selector(closeWorkspace:)) return self.state != nil;
+    if (item.action == @selector(closePane:)) return _strip.focusedCard != nil;
+    return YES;
+}
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    NSMutableArray *items = [@[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier] mutableCopy];
-    if (!self.state) [items addObject:@"new"];
-    return items;
+    return @[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, @"new"];
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSToolbarItemIdentifier)identifier willBeInsertedIntoToolbar:(BOOL)flag {

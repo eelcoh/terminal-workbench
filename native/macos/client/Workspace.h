@@ -5,6 +5,7 @@
 // A workspace: its name, its panes as the catalog names them, and their cards
 // once the workspace has been shown (a card attaches when it is made).
 @interface Workspace : NSObject
+@property NSString *identity;    // its ID in the catalog; nil for the disposable workspace
 @property NSString *name;
 // The workspace's colors: its own choice, or config.conf's terminal theme.
 @property BandTheme theme;
@@ -12,6 +13,7 @@
 @property NSMutableArray<PaneCard *> *cards;
 @end
 
-// Saved workspaces from the session service's read-only catalog call. Nothing
-// here probes, recovers or changes a terminal.
-NSArray<Workspace *> *BandSavedWorkspaces(NSString *state, NSString **error);
+// The workspaces of a catalog as the session service gave it. Workspaces and
+// panes that `previous` already has (by ID) are the same objects, so their
+// cards, attachments and facts stay; new panes start following their runtime.
+NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString *state, NSArray<Workspace *> *previous);
