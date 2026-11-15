@@ -276,14 +276,38 @@ with a prompt, the same picture as the top bar's markers. Amber is the
 brand color for now; inside the app the accent still comes from the terminal
 theme, and amber there means "needs input", which the owner has not yet
 weighed. See [packaging](packaging.md#the-app-icon) for how it is made and
-shipped. The icon is not yet shown inside the app (About, the first-run
-page).
+shipped. Since 2026-11-15 the icon is inside the app too: 40 px before the
+name in About and 44 px at the right of the welcome's heading, where no step
+gains height. Both read one picture, `band-icon.png`, which
+`scripts/make-icon.py` draws with the rest. Built and packaged on the Mac;
+unseen in a running window and on Linux.
+
+### Two tones: the ground and the panes (2026-11-15)
+
+After Herdr's native Mac app and Claude's desktop app, which the owner showed
+as examples: both have one ground tone for the whole window and one lighter
+tone for content, with almost no lines. Band's strip lay on the terminal
+background, the same color as the panes, so only the hairline set a pane
+apart, while the top bar and sidebar were a step darker. Now the ground under
+the strip is the top bar's and sidebar's tone (`groundColor`, the `sidebar`
+tone: on dark themes 30% toward black, on light ones the surface), and the
+panes are cards a step lighter on it. Over the system material the bar and
+sidebar stay translucent and the ground is the same tone, opaque.
+
+Left as they were: the focused pane's mark (the tinted hairline and glow the
+owner settled on 2026-11-12/13; Herdr's is a full accent outline) and the
+title bar, which has been folded into the top bar by default since before
+this step. Built and packaged on the Mac; unseen in a running window and on
+Linux.
 
 ## Still to do in stage 1
 
-- The inventory: `just design-inventory` writes
-  `.local/artifacts/inventory/index.html`, Band's UI test screenshots per task
-  (first run, sidebar, filter, hosts, title bar, pane chrome, commands,
-  settings, confirmations, Overview, gallery) beside two empty columns. Still
-  needed: Rex screenshots (`rex/<task>.png`) and Band on the Mac
-  (`macos/<task>.png`) dropped into that folder by hand.
+- The owner's look at the changes since 2026-11-13 in a running window (the
+  system material, native menus, SF Symbols, the accent, the markers and the
+  icon), on the Mac and on Linux.
+- The inventory was filled and reviewed on 2026-11-11 (the first round above).
+  `just design-inventory` writes `.local/artifacts/inventory/index.html`,
+  Band's UI test screenshots per task beside Rex (`rex/<task>.png`) and Band
+  on the Mac (`macos/<task>.png`), dropped into that folder by hand. Running
+  it again is only useful to set the current state beside Rex; its Band
+  column comes from the Linux UI test and shows nothing Mac-specific.

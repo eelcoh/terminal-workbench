@@ -11,7 +11,10 @@ ApplicationWindow {
     // On macOS the window is transparent from the start (Qt fixes that when
     // the native window is made), so the system's material can show behind the
     // top bar and the sidebar; windowFill below paints everything else.
-    color: Design.apple ? "transparent" : chrome.background
+    color: Design.apple ? "transparent" : groundColor
+    // The ground under the strip is the top bar's and sidebar's tone, so the
+    // window has two: the ground and, a step lighter on it, the panes.
+    readonly property color groundColor: chrome.sidebar
     // Whether the system material is behind the window (macOS, once shown).
     property bool material: false
     // window-material = false in config.conf turns it off.
@@ -24,7 +27,7 @@ ApplicationWindow {
     // The top bar's and sidebar's color: over the material a tint of it.
     readonly property color barColor: material ? Design.withAlpha(chrome.sidebar, Design.materialTint) : chrome.sidebar
     Rectangle {
-        id: windowFill; objectName: "windowFill"; z: -1; visible: Design.apple; color: window.chrome.background
+        id: windowFill; objectName: "windowFill"; z: -1; visible: Design.apple; color: window.groundColor
         x: window.material ? window.navigationEdge : 0; y: window.material ? 40 : 0; width: parent.width - x; height: parent.height - y
     }
     // integrated-title-bar in config.conf folds the title bar into Band's top
