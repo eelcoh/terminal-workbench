@@ -338,10 +338,18 @@ New icons: "search" and "filter" (SF Symbols `magnifyingglass` and
 in a running window. The Linux UI test was adapted to the menus but has not
 been run.
 
-### The AppKit trial (2026-11-15)
+### The AppKit trial, now the Mac client (2026-11-15)
+
+The trial below convinced the owner the same day: the macOS client becomes
+native ([roadmap](roadmap.md)). Its code moved to `native/macos/client`, one
+file per part, with a CMake build; `just mac-client` opens it,
+`just mac-client-test` runs its self-test (attach, keys, UTF-8 output, a
+double-click selection, copy, paste and text input on a disposable `/bin/sh`,
+its window behind the others). What follows is the trial as it went; where
+it says `just appkit-trial`, read `just mac-client`.
 
 Herdr's native Mac app raised the question of what AppKit would give Band
-beside Qt. `just appkit-trial` builds and opens a time-boxed answer,
+beside Qt. `just appkit-trial` built and opened a time-boxed answer,
 `native/macos/appkit-spike/main.mm` (about 560 lines of Objective-C++, no
 dependency beyond the Command Line Tools): a native window with a unified
 toolbar, a source-list sidebar and a sideways-scrolling strip of pane cards.

@@ -68,15 +68,22 @@ toolkit-client: runtime-build
 package-tools-test:
     python3 tests/macos_packaging_tools_test.py
 
-# macOS: the AppKit trial, a native window whose panes attach to disposable
-# runtimes, stopped on quit (docs/design.md). Not a client. With
-# `--state ~/.local/state/band` it shows the saved workspaces instead and
-# attaches to terminals no other window has; quitting only detaches.
-appkit-trial *args:
+# macOS: build the native client (native/macos/client) into .local/build/mac-client.
+mac-client-build:
     cargo build --locked --bin band-session
-    mkdir -p .local/build/appkit-spike
-    clang++ -std=c++20 -fobjc-arc -O2 -Wall -Wno-unused-function -I .local/runtime-vt/include native/macos/appkit-spike/main.mm .local/runtime-vt/lib/libghostty-vt.a -framework AppKit -framework CoreText -framework QuartzCore -o .local/build/appkit-spike/band-appkit-spike
-    .local/build/appkit-spike/band-appkit-spike target/debug/band-session {{args}}
+    cmake -S native/macos/client -B .local/build/mac-client -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+    cmake --build .local/build/mac-client --parallel
+
+# macOS: open the native client on three disposable shells, stopped on quit.
+# With `--state ~/.local/state/band` it shows the saved workspaces instead and
+# attaches to terminals no other window has; quitting only detaches.
+mac-client *args: mac-client-build
+    .local/build/mac-client/band-mac target/debug/band-session {{args}}
+
+# macOS: the native client's self-test on a disposable /bin/sh: attach, keys,
+# selection, copy, paste and composed text. Its window stays in the background.
+mac-client-test: mac-client-build
+    .local/build/mac-client/band-mac target/debug/band-session --self-test
 
 # Release artifact for this platform in dist/ (Band.app zip or Linux tar.gz).
 package:

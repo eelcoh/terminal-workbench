@@ -9,13 +9,42 @@ product's focus (owner, 2026-10-23). The history of every slice so far is in the
 
 - **Qt Quick is the production client.** It renders better than the Raylib viewer
   on Mac and on external displays. The Raylib/Ghostling viewer was removed once
-  Qt reached parity (2026-10-23).
+  Qt reached parity (2026-10-23). *Revised 2026-11-15 for macOS; see below.*
 - **Shipped runtime code is binaries only.** Users must not need Python. Python
   may remain for development, tests and build tooling.
 - **New non-UI code is Rust.** The Qt client stays C++/QML and should stay thin:
   presentation and input, with runtime facts coming from the Rust side.
 - **Release numbering:** v0.1 daily driver, v0.2 apps and the sidebar, v0.3
   SSH hosts and worktrees (revised 2026-10-23).
+
+## Decision (2026-11-15): a native client on macOS
+
+After a one-day AppKit trial ([design step](design.md)) the owner decided:
+the macOS client becomes native AppKit, written in Objective-C++
+(`native/macos/client`); Linux keeps the Qt client. The runtime, the session
+service, libghostty-vt and the toolkit-free C headers in
+`spikes/qt-input/core` (config, themes, shortcuts, commands, search) stay
+shared, so `config.conf`, themes and keys mean the same on both. What is
+built twice is what one sees and touches. Until the native client covers
+daily use, the installed Band on the Mac remains the Qt client, and the Qt
+client keeps building on macOS.
+
+Steps, in order:
+1. [x] The trial becomes the client: its own folder, a CMake build
+   (`just mac-client`), and a self-test (`just mac-client-test`) on a
+   disposable shell. It shows saved workspaces, attaches without taking over,
+   selects, copies, pastes, takes text through the system's input and scrolls
+   back. It cannot yet create, close or move anything.
+2. [ ] The owner's look and settings: themes, per-workspace and
+   per-terminal colors, font and `config.conf` through the shared headers.
+3. [ ] Pane identity from the runtime: the running program, folder,
+   repository and branch, uncommitted changes, agent state.
+4. [ ] Management through the session service: new, close and move for
+   panes and workspaces, and starting stopped shells.
+5. [ ] By order of use: shortcuts and Commands, search, mouse reporting,
+   apps, hosts, Overview, settings, the welcome.
+6. [ ] A `Band.app` without Qt, CI for it, accessibility of terminal
+   content, and then the switch on the Mac.
 
 ## Now: consolidate
 

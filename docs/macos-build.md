@@ -126,6 +126,17 @@ the CI artifact) is quarantined; clear that with `xattr -dr com.apple.quarantine
 /Applications/Band.app` before the first open (see [the packaging guide](packaging.md#install)).
 A copy built locally is not quarantined. Close older preview windows first.
 
+The native client that will replace the Qt client on the Mac
+([roadmap](roadmap.md)) builds with the Command Line Tools alone, no Qt:
+
+```sh
+just mac-client                                # three disposable shells
+just mac-client --state ~/.local/state/band    # your saved workspaces; close Band first
+just mac-client-test                           # its self-test
+```
+
+It is not in `just package` yet; the installed app is still the Qt client.
+
 Updating source does not update already running runtime processes. Close the
 window and start new terminals to exercise runtime changes.
 
