@@ -359,6 +359,21 @@ size, the focused card's outline, and that quitting stops the runtimes and
 removes their sockets. The snapshot cannot show the sidebar's material or the
 toolbar; those, scrolling and resizing by hand are for the owner to look at.
 
+Second step, the same day: `just appkit-trial --state ~/.local/state/band`
+shows the saved workspaces. The trial reads the catalog through the session
+service's read-only `catalog.read`, lists every workspace with its panes in
+the sidebar, and puts the chosen workspace in the strip. Panes attach the
+ordinary way with a snapshot (`ATS1` on the control endpoint, as the Qt
+client does), never the takeover: a terminal the Band window has shows "Open
+in another window". It starts, stops and recovers nothing and never writes
+the catalog; quitting closes its sockets, which detaches. New panes exist
+only in the disposable run. Checked: the snapshot attach on disposable
+runtimes, and against the real state folder with Band open, where every pane
+was politely refused. The owner then closed Band and used the trial on
+their own workspaces (2026-11-15): attaching, typing and switching
+workspaces all went well. Pane names are the catalog's ("Shell 2"), not the
+running program, which the Qt client takes from the runtime's facts.
+
 Not in the trial, so proven by nothing here: input methods (dead keys and
 CJK need `NSTextInputClient`), selection, clipboard, mouse reporting,
 scrollback, search, themes, config, the session service with saved

@@ -69,7 +69,9 @@ package-tools-test:
     python3 tests/macos_packaging_tools_test.py
 
 # macOS: the AppKit trial, a native window whose panes attach to disposable
-# runtimes (docs/design.md). Not a client; it stops its shells on quit.
+# runtimes, stopped on quit (docs/design.md). Not a client. With
+# `--state ~/.local/state/band` it shows the saved workspaces instead and
+# attaches to terminals no other window has; quitting only detaches.
 appkit-trial *args:
     cargo build --locked --bin band-session
     mkdir -p .local/build/appkit-spike

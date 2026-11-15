@@ -11,9 +11,14 @@
 // mouse reporting, scrollback, search, themes, config, the session service and
 // saved workspaces, accessibility of terminal content, and Linux.
 //
-//   band-appkit-spike RUNTIME [--snapshot FILE]
+//   band-appkit-spike RUNTIME [--state DIR] [--snapshot FILE]
 //
-// RUNTIME is the band-session binary. --snapshot writes the window's content
+// RUNTIME is the band-session binary. Without --state the panes are three
+// disposable shells, stopped on quit. With --state DIR (Band's state folder)
+// the window shows the saved workspaces from the session service and attaches
+// to their running terminals the ordinary way: a terminal another window has
+// stays there, nothing is taken over, started, stopped or written to the
+// catalog, and quitting only detaches. --snapshot writes the window's content
 // to a PNG after a few seconds and quits (the sidebar's material is not in it).
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
@@ -49,6 +54,8 @@ static NSString *gRuntime;
 @interface TerminalView : NSView
 @property(weak) id<TerminalOwner> owner;
 @property(readonly) NSString *socketPath;
+// socket nil: start a disposable runtime of its own, stopped by -stop.
+- (instancetype)initWithSocket:(NSString *)socket;
 - (void)stop;
 @end
 
@@ -60,7 +67,10 @@ static NSString *gRuntime;
     GhosttyKeyEncoder _encoder;
     GhosttyKeyEvent _event;
     std::vector<std::vector<Cell>> _grid;
-    std::vector<uint8_t> _inbox;
+    std::vector<uint8_t> _inbox, _snapshot;
+    size_t _snapshotSize;
+    BOOL _restored;
+    NSString *_status;
     NSTask *_task;
     dispatch_source_t _source;
     int _fd;
@@ -76,9 +86,9 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     if (view->_live) [view send:16 bytes:bytes length:size];
 }
 
-- (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
-    _fd = -1; _columns = 80; _lines = 24;
+- (instancetype)initWithSocket:(NSString *)socket {
+    self = [super initWithFrame:NSZeroRect];
+    _fd = -1; _columns = 80; _lines = 24; _status = @"Connecting…";
     NSFont *font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightRegular];
     _font = (__bridge_retained CTFontRef)font;
     _bold = (__bridge_retained CTFontRef)[NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightSemibold];
@@ -93,14 +103,19 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_render_state_row_cells_new(nullptr, &_cells);
     ghostty_key_encoder_new(nullptr, &_encoder);
     ghostty_key_event_new(nullptr, &_event);
+    [self configureTerminal];
+    if (socket) { _socketPath = socket; [self connectAfter:95]; }
+    else [self startRuntime];
+    return self;
+}
+
+- (void)configureTerminal {
     GhosttyColorRgb fg = kForeground, bg = kBackground, cursor = kCursor;
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &fg);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &bg);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_USERDATA, (__bridge void *)self);
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void *>(reply));
-    [self startRuntime];
-    return self;
 }
 
 // The runtime owns the PTY and outlives the view until -stop; the client only attaches.
@@ -118,26 +133,56 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 }
 
 - (void)connectAfter:(int)tries {
-    if (tries > 100) return;
-    if (![NSFileManager.defaultManager fileExistsAtPath:_socketPath]) {
+    // The control endpoint beside the session socket takes the snapshot attach.
+    NSString *control = [[_socketPath stringByDeletingPathExtension] stringByAppendingPathExtension:@"ctl"];
+    if (tries > 100) { [self fail:@"Stopped"]; return; }
+    if (![NSFileManager.defaultManager fileExistsAtPath:control]) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self connectAfter:tries + 1]; });
         return;
     }
     sockaddr_un address{}; address.sun_family = AF_UNIX;
-    strlcpy(address.sun_path, _socketPath.fileSystemRepresentation, sizeof(address.sun_path));
+    strlcpy(address.sun_path, control.fileSystemRepresentation, sizeof(address.sun_path));
     _fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(_fd); _fd = -1; return; }
+    if (connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
+    // An ordinary attach with a snapshot (ATS1), never the takeover (ATM1): a
+    // terminal another window has answers "a window is already attached".
+    static const char hello[] = "ATS1\nf64f4aca2c29b554d111b36c3d946a9bddd159ff";
+    if (write(_fd, hello, sizeof(hello) - 1) != sizeof(hello) - 1) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
     _source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, _fd, 0, dispatch_get_main_queue());
     __weak TerminalView *weak = self;
     dispatch_source_set_event_handler(_source, ^{ [weak readSocket]; });
     dispatch_resume(_source);
-    [self fitGrid];
+}
+
+- (void)fail:(NSString *)status {
+    _status = status; _live = NO;
+    if (_source) { dispatch_source_cancel(_source); _source = nil; }
+    if (_fd >= 0) { close(_fd); _fd = -1; }
+    self.needsDisplay = YES;
+}
+
+// The runtime's snapshot becomes the terminal; live output follows it.
+- (BOOL)restore {
+    GhosttySnapshotDecoder decoder = nullptr;
+    if (ghostty_snapshot_decoder_new_buf(nullptr, &decoder, _snapshot.data(), _snapshot.size()) != GHOSTTY_SUCCESS) return NO;
+    GhosttyTerminal next = nullptr;
+    const auto result = ghostty_snapshot_decoder_decode(decoder, &next);
+    ghostty_snapshot_decoder_free(decoder);
+    _snapshot.clear();
+    if (result != GHOSTTY_SUCCESS) { ghostty_terminal_free(next); return NO; }
+    ghostty_render_state_row_cells_free(_cells); ghostty_render_state_row_iterator_free(_rows); ghostty_render_state_free(_render);
+    ghostty_terminal_free(_terminal); _terminal = next;
+    ghostty_render_state_new(nullptr, &_render);
+    ghostty_render_state_row_iterator_new(nullptr, &_rows);
+    ghostty_render_state_row_cells_new(nullptr, &_cells);
+    [self configureTerminal];
+    return YES;
 }
 
 - (void)readSocket {
     uint8_t buffer[65536];
     const ssize_t count = read(_fd, buffer, sizeof(buffer));
-    if (count <= 0) { dispatch_source_cancel(_source); _source = nil; close(_fd); _fd = -1; return; }
+    if (count <= 0) { [self fail:_live ? @"Disconnected" : @"Stopped"]; return; }
     _inbox.insert(_inbox.end(), buffer, buffer + count);
     size_t at = 0;
     // Frames: a kind byte, a big-endian length, the payload (docs/spike-protocol.md).
@@ -146,11 +191,16 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
         const size_t length = (size_t(_inbox[at + 1]) << 24) | (size_t(_inbox[at + 2]) << 16) | (size_t(_inbox[at + 3]) << 8) | _inbox[at + 4];
         if (_inbox.size() - at - 5 < length) break;
         const uint8_t *payload = _inbox.data() + at + 5;
-        if (kind == 1) ghostty_terminal_vt_write(_terminal, payload, length);
-        else if (kind == 2 && length == 4) {
+        if (kind == 4) { [self fail:[[NSString alloc] initWithBytes:payload length:length encoding:NSUTF8StringEncoding] ?: @"Rejected"]; return; }
+        if (kind == 10) { [self fail:@"Open in another window"]; return; }
+        if (kind == 7 && length == 4 && !_restored) _snapshotSize = (size_t(payload[0]) << 24) | (size_t(payload[1]) << 16) | (size_t(payload[2]) << 8) | payload[3];
+        else if (kind == 8 && !_restored && _snapshot.size() + length <= _snapshotSize) _snapshot.insert(_snapshot.end(), payload, payload + length);
+        else if (kind == 9 && !_restored && _snapshot.size() == _snapshotSize) { if (![self restore]) { [self fail:@"Snapshot failed"]; return; } _restored = YES; }
+        else if (kind == 1 && _restored) ghostty_terminal_vt_write(_terminal, payload, length);
+        else if (kind == 2 && length == 4 && _restored) {
             _columns = (payload[0] << 8) | payload[1]; _lines = (payload[2] << 8) | payload[3];
             ghostty_terminal_resize(_terminal, _columns, _lines, 0, 0);
-        } else if (kind == 3) { _live = YES; [self fitGrid]; }
+        } else if (kind == 3 && _restored) { _live = YES; [self fitGrid]; }
         at += 5 + length;
     }
     _inbox.erase(_inbox.begin(), _inbox.begin() + at);
@@ -230,6 +280,12 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 - (void)drawRect:(NSRect)dirty {
     CGContextRef context = NSGraphicsContext.currentContext.CGContext;
     [color(kBackground) setFill]; NSRectFill(self.bounds);
+    if (!_live) {
+        // Why there is no terminal here: attached elsewhere, stopped, connecting.
+        NSString *status = [_status isEqualToString:@"a window is already attached"] ? @"Open in another window" : _status;
+        [status drawAtPoint:NSMakePoint(14, 10) withAttributes:@{NSFontAttributeName: [NSFont systemFontOfSize:12], NSForegroundColorAttributeName: NSColor.tertiaryLabelColor}];
+        return;
+    }
     CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
     const BOOL focused = self.window.firstResponder == self && self.window.isKeyWindow;
     for (int r = 0; r < int(_grid.size()); ++r) {
@@ -325,9 +381,11 @@ static GhosttyKey keyFor(NSEvent *event) {
         [self send:16 bytes:reinterpret_cast<const uint8_t *>(output) length:written];
 }
 
+// Closing the socket detaches. Only a runtime this view started is stopped.
 - (void)stop {
     if (_source) { dispatch_source_cancel(_source); _source = nil; }
     if (_fd >= 0) { close(_fd); _fd = -1; }
+    if (!_task) return;
     NSTask *stop = [NSTask new];
     stop.executableURL = [NSURL fileURLWithPath:gRuntime];
     stop.arguments = @[@"stop", _socketPath];
@@ -347,23 +405,24 @@ static GhosttyKey keyFor(NSEvent *event) {
 @interface PaneCard : NSView
 @property(readonly) TerminalView *terminal;
 @property(nonatomic) BOOL focused;
+- (instancetype)initWithName:(NSString *)name socket:(NSString *)socket;
 @end
 
 @implementation PaneCard {
     NSImageView *_icon;
     NSTextField *_name, *_place;
 }
-- (instancetype)initWithFrame:(NSRect)frame {
-    self = [super initWithFrame:frame];
+- (instancetype)initWithName:(NSString *)name socket:(NSString *)socket {
+    self = [super initWithFrame:NSZeroRect];
     self.wantsLayer = YES;
     self.layer.cornerRadius = 8; self.layer.cornerCurve = kCACornerCurveContinuous; self.layer.masksToBounds = YES;
     self.layer.backgroundColor = color(kBackground).CGColor; self.layer.borderWidth = 1;
     _icon = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"terminal" accessibilityDescription:nil]];
     _icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
     _icon.contentTintColor = NSColor.secondaryLabelColor;
-    _name = [NSTextField labelWithString:@"zsh"]; _name.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
-    _place = [NSTextField labelWithString:@"~"]; _place.font = [NSFont systemFontOfSize:12]; _place.textColor = NSColor.tertiaryLabelColor;
-    _terminal = [[TerminalView alloc] initWithFrame:NSZeroRect];
+    _name = [NSTextField labelWithString:name]; _name.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    _place = [NSTextField labelWithString:socket ? @"" : @"~"]; _place.font = [NSFont systemFontOfSize:12]; _place.textColor = NSColor.tertiaryLabelColor;
+    _terminal = [[TerminalView alloc] initWithSocket:socket];
     for (NSView *view in @[_icon, _name, _place, _terminal]) [self addSubview:view];
     self.focused = NO;
     return self;
@@ -389,12 +448,27 @@ static GhosttyKey keyFor(NSEvent *event) {
 - (BOOL)isFlipped { return YES; }
 @end
 
-// The strip: cards side by side, half the visible width each, scrolling sideways.
+// A workspace: its name, its panes as the catalog names them, and their cards
+// once the workspace has been shown (a card attaches when it is made).
+@interface Workspace : NSObject
+@property NSString *name;
+@property NSMutableArray<NSDictionary *> *panes;   // name, socket (absent: a disposable runtime)
+@property NSMutableArray<PaneCard *> *cards;
+@end
+@implementation Workspace
+@end
+
+// The strip: the current workspace's cards side by side, half the visible
+// width each, scrolling sideways.
 @interface StripController : NSViewController <TerminalOwner>
-@property(readonly) NSMutableArray<PaneCard *> *cards;
+@property NSArray<Workspace *> *workspaces;
+@property(readonly) NSInteger current;
 @property(copy) void (^changed)(void);
+- (void)showWorkspace:(NSInteger)index;
 - (void)addPane;
 - (void)focusPane:(NSInteger)index;
+- (NSInteger)focusedIndex;
+- (NSArray<PaneCard *> *)allCards;
 @end
 
 @implementation StripController {
@@ -402,7 +476,7 @@ static GhosttyKey keyFor(NSEvent *event) {
     NSView *_document;
 }
 - (void)loadView {
-    _cards = [NSMutableArray new];
+    _current = -1;
     _scroll = [NSScrollView new];
     _scroll.hasHorizontalScroller = YES; _scroll.autohidesScrollers = YES; _scroll.drawsBackground = YES;
     _scroll.backgroundColor = [NSColor colorWithSRGBRed:0.075 green:0.082 blue:0.098 alpha:1];
@@ -415,45 +489,81 @@ static GhosttyKey keyFor(NSEvent *event) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(arrange) name:NSViewFrameDidChangeNotification object:_scroll];
     self.view = _scroll;
 }
+- (NSArray<PaneCard *> *)cards { return _current < 0 ? @[] : self.workspaces[_current].cards; }
+- (NSArray<PaneCard *> *)allCards {
+    NSMutableArray *all = [NSMutableArray new];
+    for (Workspace *workspace in self.workspaces) if (workspace.cards) [all addObjectsFromArray:workspace.cards];
+    return all;
+}
 - (void)arrange {
     const NSSize visible = _scroll.contentSize;
     const CGFloat gap = 12, top = _scroll.safeAreaInsets.top;
     const CGFloat width = MAX(280, floor((visible.width - gap * 3) / 2)), height = MAX(120, visible.height - top - gap);
     CGFloat x = gap;
-    for (PaneCard *card in _cards) { card.frame = NSMakeRect(x, top, width, height); x += width + gap; }
+    for (PaneCard *card in self.cards) { card.frame = NSMakeRect(x, top, width, height); x += width + gap; }
     _document.frame = NSMakeRect(0, 0, MAX(visible.width, x), visible.height);
 }
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
-- (void)addPane {
-    PaneCard *card = [[PaneCard alloc] initWithFrame:NSZeroRect];
+- (PaneCard *)cardFor:(NSDictionary *)pane {
+    PaneCard *card = [[PaneCard alloc] initWithName:pane[@"name"] socket:pane[@"socket"]];
     card.terminal.owner = self;
-    [_cards addObject:card]; [_document addSubview:card];
+    return card;
+}
+// Other workspaces' cards leave the strip but keep their attachment.
+- (void)showWorkspace:(NSInteger)index {
+    if (index < 0 || index >= NSInteger(self.workspaces.count) || index == _current) return;
+    for (PaneCard *card in self.cards) [card removeFromSuperview];
+    _current = index;
+    Workspace *workspace = self.workspaces[index];
+    if (!workspace.cards) {
+        workspace.cards = [NSMutableArray new];
+        for (NSDictionary *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane]];
+    }
+    for (PaneCard *card in workspace.cards) [_document addSubview:card];
     [self arrange];
-    [self focusPane:_cards.count - 1];
+    [_scroll.contentView scrollToPoint:NSZeroPoint];
+    self.view.window.title = workspace.name;
+    if (self.changed) self.changed();
+}
+- (void)addPane {
+    if (_current < 0) return;
+    Workspace *workspace = self.workspaces[_current];
+    NSDictionary *pane = @{@"name": @"zsh"};
+    [workspace.panes addObject:pane];
+    PaneCard *card = [self cardFor:pane];
+    [workspace.cards addObject:card]; [_document addSubview:card];
+    [self arrange];
+    [self focusPane:workspace.cards.count - 1];
 }
 - (void)focusPane:(NSInteger)index {
-    if (index < 0 || index >= NSInteger(_cards.count)) return;
-    [self.view.window makeFirstResponder:_cards[index].terminal];
+    NSArray<PaneCard *> *cards = self.cards;
+    if (index < 0 || index >= NSInteger(cards.count)) return;
+    [self.view.window makeFirstResponder:cards[index].terminal];
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
         context.duration = 0.22; context.allowsImplicitAnimation = YES;
-        [_cards[index] scrollRectToVisible:NSInsetRect(_cards[index].bounds, -12, 0)];
+        [cards[index] scrollRectToVisible:NSInsetRect(cards[index].bounds, -12, 0)];
     }];
 }
 - (void)terminalTookFocus:(TerminalView *)terminal {
-    for (PaneCard *card in _cards) card.focused = card.terminal == terminal;
+    for (PaneCard *card in self.cards) card.focused = card.terminal == terminal;
     if (self.changed) self.changed();
 }
-- (NSInteger)focusedIndex { for (NSUInteger i = 0; i < _cards.count; ++i) if (_cards[i].focused) return i; return -1; }
+- (NSInteger)focusedIndex { NSArray<PaneCard *> *cards = self.cards; for (NSUInteger i = 0; i < cards.count; ++i) if (cards[i].focused) return i; return -1; }
 @end
 
 // The sidebar: a source list (the system's own material, selection and row
-// metrics) with the workspace as a group over its panes.
+// metrics) with each workspace as a group over its panes.
 @interface SidebarController : NSViewController <NSTableViewDataSource, NSTableViewDelegate>
 @property(weak) StripController *strip;
 - (void)reload;
 @end
 
-@implementation SidebarController { NSTableView *_table; }
+@implementation SidebarController {
+    NSTableView *_table;
+    // Rows: (workspace, -1) for a group, (workspace, pane) below it.
+    std::vector<std::pair<int, int>> _rowKeys;
+    BOOL _reloading;
+}
 - (void)loadView {
     _table = [NSTableView new];
     _table.style = NSTableViewStyleSourceList; _table.headerView = nil; _table.rowSizeStyle = NSTableViewRowSizeStyleDefault;
@@ -465,19 +575,31 @@ static GhosttyKey keyFor(NSEvent *event) {
     self.view = scroll;
 }
 - (void)reload {
+    _reloading = YES;
+    _rowKeys.clear();
+    NSInteger selected = -1;
+    for (NSUInteger w = 0; w < self.strip.workspaces.count; ++w) {
+        _rowKeys.push_back({int(w), -1});
+        for (NSUInteger k = 0; k < self.strip.workspaces[w].panes.count; ++k) {
+            if (NSInteger(w) == self.strip.current && NSInteger(k) == self.strip.focusedIndex) selected = _rowKeys.size();
+            _rowKeys.push_back({int(w), int(k)});
+        }
+    }
     [_table reloadData];
-    const NSInteger focused = self.strip.focusedIndex;
-    if (focused >= 0) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:focused + 1] byExtendingSelection:NO];
+    if (selected >= 0) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:selected] byExtendingSelection:NO];
+    _reloading = NO;
 }
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return self.strip.cards.count + 1; }
-- (BOOL)tableView:(NSTableView *)table isGroupRow:(NSInteger)row { return row == 0; }
-- (BOOL)tableView:(NSTableView *)table shouldSelectRow:(NSInteger)row { return row > 0; }
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _rowKeys.size(); }
+- (BOOL)tableView:(NSTableView *)table isGroupRow:(NSInteger)row { return _rowKeys[row].second < 0; }
+- (BOOL)tableView:(NSTableView *)table shouldSelectRow:(NSInteger)row { return _rowKeys[row].second >= 0; }
 - (NSView *)tableView:(NSTableView *)table viewForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
+    const auto key = _rowKeys[row];
+    Workspace *workspace = self.strip.workspaces[key.first];
     NSTableCellView *cell = [NSTableCellView new];
-    NSTextField *label = [NSTextField labelWithString:row == 0 ? @"Tools" : @"zsh"];
+    NSTextField *label = [NSTextField labelWithString:key.second < 0 ? workspace.name : workspace.panes[key.second][@"name"]];
     label.translatesAutoresizingMaskIntoConstraints = NO; label.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:label]; cell.textField = label;
-    if (row == 0) {
+    if (key.second < 0) {
         [NSLayoutConstraint activateConstraints:@[[label.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2], [label.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
         return cell;
     }
@@ -490,14 +612,52 @@ static GhosttyKey keyFor(NSEvent *event) {
         [label.trailingAnchor constraintLessThanOrEqualToAnchor:cell.trailingAnchor constant:-4]]];
     return cell;
 }
+// A pane of another workspace brings that workspace into the strip.
 - (void)tableViewSelectionDidChange:(NSNotification *)notification {
     const NSInteger row = _table.selectedRow;
-    if (row > 0 && row - 1 != self.strip.focusedIndex) [self.strip focusPane:row - 1];
+    if (_reloading || row < 0) return;
+    const auto key = _rowKeys[row];
+    if (key.first != self.strip.current) [self.strip showWorkspace:key.first];
+    if (key.second != self.strip.focusedIndex) [self.strip focusPane:key.second];
 }
 @end
 
+// Saved workspaces from the session service's read-only catalog call. Nothing
+// here probes, recovers or changes a terminal.
+static NSArray<Workspace *> *savedWorkspaces(NSString *state, NSString **error) {
+    sockaddr_un address{}; address.sun_family = AF_UNIX;
+    strlcpy(address.sun_path, [state stringByAppendingPathComponent:@"service.rpc"].fileSystemRepresentation, sizeof(address.sun_path));
+    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(fd); *error = @"The session service is not running; open Band once to start it."; return nil; }
+    timeval timeout{3, 0}; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+    static const char request[] = "{\"protocol\":1,\"method\":\"catalog.read\"}\n";
+    NSMutableData *reply = [NSMutableData new];
+    if (write(fd, request, sizeof(request) - 1) == sizeof(request) - 1) {
+        char buffer[65536]; ssize_t count;
+        while ((count = read(fd, buffer, sizeof(buffer))) > 0) { [reply appendBytes:buffer length:count]; if (buffer[count - 1] == '\n') break; }
+    }
+    close(fd);
+    NSDictionary *message = reply.length ? [NSJSONSerialization JSONObjectWithData:reply options:0 error:nil] : nil;
+    NSArray *entries = [message isKindOfClass:NSDictionary.class] ? message[@"data"][@"workspaces"] : nil;
+    if (![entries isKindOfClass:NSArray.class]) { *error = @"The session service gave no workspace catalog."; return nil; }
+    NSMutableArray<Workspace *> *workspaces = [NSMutableArray new];
+    for (NSDictionary *entry in entries) {
+        Workspace *workspace = [Workspace new];
+        workspace.name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : @"Workspace";
+        workspace.panes = [NSMutableArray new];
+        for (NSDictionary *terminal in entry[@"terminals"]) {
+            NSString *identity = terminal[@"id"], *name = terminal[@"name"];
+            if (![identity isKindOfClass:NSString.class]) continue;
+            [workspace.panes addObject:@{@"name": [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal",
+                @"socket": [state stringByAppendingPathComponent:[identity stringByAppendingPathExtension:@"sock"]]}];
+        }
+        [workspaces addObject:workspace];
+    }
+    return workspaces;
+}
+
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSToolbarDelegate>
-@property NSString *snapshot;
+@property NSString *snapshot, *state;
 @end
 
 @implementation AppDelegate {
@@ -515,7 +675,24 @@ static GhosttyKey keyFor(NSEvent *event) {
     [bar addItem:appItem]; [bar addItem:fileItem];
     NSApp.mainMenu = bar;
 
+    NSArray<Workspace *> *workspaces = nil;
+    if (self.state) {
+        NSString *error = nil;
+        workspaces = savedWorkspaces(self.state, &error);
+        if (!workspaces.count) {
+            NSAlert *alert = [NSAlert new];
+            alert.messageText = @"No saved workspaces to show"; alert.informativeText = error ?: @"The catalog is empty.";
+            [alert runModal]; [NSApp terminate:nil]; return;
+        }
+    } else {
+        Workspace *workspace = [Workspace new];
+        workspace.name = @"Tools";
+        workspace.panes = [@[@{@"name": @"zsh"}, @{@"name": @"zsh"}, @{@"name": @"zsh"}] mutableCopy];
+        workspaces = @[workspace];
+    }
+
     _strip = [StripController new];
+    _strip.workspaces = workspaces;
     _sidebar = [SidebarController new];
     _sidebar.strip = _strip;
     __weak SidebarController *sidebar = _sidebar;
@@ -530,7 +707,7 @@ static GhosttyKey keyFor(NSEvent *event) {
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable | NSWindowStyleMaskFullSizeContentView
         backing:NSBackingStoreBuffered defer:NO];
     _window.contentViewController = split;
-    _window.title = @"Tools"; _window.subtitle = @"Band · AppKit trial";
+    _window.subtitle = self.state ? @"Band · AppKit trial · saved workspaces" : @"Band · AppKit trial";
     _window.toolbarStyle = NSWindowToolbarStyleUnified; _window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
     NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"band"];
     toolbar.delegate = self; toolbar.displayMode = NSToolbarDisplayModeIconOnly;
@@ -539,18 +716,22 @@ static GhosttyKey keyFor(NSEvent *event) {
     [_window center];
     [_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    [_strip addPane]; [_strip addPane]; [_strip addPane];
+    [_strip showWorkspace:0];
     [_strip focusPane:0];
     if (self.snapshot) {
-        // The snapshot run also types a command through the key path, so the
-        // picture shows input reaching the shell and its output coming back.
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self typeSample:@"echo typed-through-appkit && printf '\\033[1;32mgreen\\033[0m caf\\303\\251 \\342\\234\\223\\n'\r"]; });
+        // With disposable shells the snapshot run also types a command through
+        // the key path. It never types into saved workspaces' shells.
+        if (!self.state) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self typeSample:@"echo typed-through-appkit && printf '\\033[1;32mgreen\\033[0m caf\\303\\251 \\342\\234\\223\\n'\r"]; });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self writeSnapshot]; });
     }
 }
-- (void)newPane:(id)sender { [_strip addPane]; }
+// New panes are for the disposable run only: the trial never changes the catalog.
+- (void)newPane:(id)sender { if (!self.state) [_strip addPane]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item { return item.action != @selector(newPane:) || !self.state; }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    return @[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, @"new"];
+    NSMutableArray *items = [@[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier] mutableCopy];
+    if (!self.state) [items addObject:@"new"];
+    return items;
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSToolbarItemIdentifier)identifier willBeInsertedIntoToolbar:(BOOL)flag {
@@ -562,7 +743,7 @@ static GhosttyKey keyFor(NSEvent *event) {
     return item;
 }
 - (void)typeSample:(NSString *)text {
-    TerminalView *terminal = _strip.cards.firstObject.terminal;
+    TerminalView *terminal = _strip.workspaces.firstObject.cards.firstObject.terminal;
     for (NSUInteger i = 0; i < text.length; ++i) {
         NSString *character = [text substringWithRange:NSMakeRange(i, 1)];
         const unichar c = [character characterAtIndex:0];
@@ -578,19 +759,23 @@ static GhosttyKey keyFor(NSEvent *event) {
     [NSApp terminate:nil];
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
-// A trial's shells are disposable: quitting stops every runtime it started.
+// Quitting detaches every terminal; only disposable runtimes are stopped.
 - (void)applicationWillTerminate:(NSNotification *)notification {
-    for (PaneCard *card in _strip.cards) [card.terminal stop];
-    [NSFileManager.defaultManager removeItemAtPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"band-spike-%d", getpid()]] error:nil];
+    for (PaneCard *card in _strip.allCards) [card.terminal stop];
+    if (!self.state) [NSFileManager.defaultManager removeItemAtPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"band-spike-%d", getpid()]] error:nil];
 }
 @end
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
-        if (argc < 2) { fprintf(stderr, "usage: band-appkit-spike RUNTIME [--snapshot FILE]\n"); return 2; }
+        if (argc < 2) { fprintf(stderr, "usage: band-appkit-spike RUNTIME [--state DIR] [--snapshot FILE]\n"); return 2; }
         gRuntime = [[NSURL fileURLWithPath:@(argv[1])].URLByStandardizingPath path];
         AppDelegate *delegate = [AppDelegate new];
-        if (argc == 4 && !strcmp(argv[2], "--snapshot")) delegate.snapshot = @(argv[3]);
+        for (int i = 2; i + 1 < argc; i += 2) {
+            if (!strcmp(argv[i], "--snapshot")) delegate.snapshot = @(argv[i + 1]);
+            else if (!strcmp(argv[i], "--state")) delegate.state = [@(argv[i + 1]) stringByStandardizingPath];
+            else { fprintf(stderr, "usage: band-appkit-spike RUNTIME [--state DIR] [--snapshot FILE]\n"); return 2; }
+        }
         NSApplication *app = NSApplication.sharedApplication;
         app.activationPolicy = NSApplicationActivationPolicyRegular;
         app.delegate = delegate;
