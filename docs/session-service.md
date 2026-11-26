@@ -54,7 +54,7 @@ See [stopped-shell reasons](terminal-lifecycle.md).
 
 The private `service.rpc` Unix stream endpoint carries one bounded newline-terminated JSON request
 and reply per connection. Protocol 1 exposes catalog operations, `health`,
-optional `catalog.read` (readonly), `terminal.status` (readonly),
+optional `catalog.read` and `catalog.watch` (read only), `terminal.status` (readonly),
 optional `terminal.lifecycle` (readonly), optional
 `session.stop` (explicit terminal IDs, organization retained), `terminal.recover`, `session.recover` and service shutdown. Requests are serialized
 and catalog writes retain the existing lock and atomic JSON replacement.
@@ -109,6 +109,16 @@ never starts a missing service for this method. Qt saved windows use this
 method after filesystem notifications, keeping background observation separate
 from explicit mutations and refresh/recovery. Older services can reject the method
 without affecting terminal runtimes or manual refresh.
+
+Current services add an opaque `revision` to the `catalog.read` reply.
+Send that revision with `catalog.watch` on a new connection. The service
+replies with `changed: true` when the catalog changes, or `changed: false`
+after about 12 seconds without a change. A changed reply calls for a fresh
+`catalog.read`. An unchanged reply can rearm the watch with the same revision.
+The service parks up to 32 watches with nonblocking replies and continues
+handling other commands. Local and SSH AppKit windows subscribe when the
+service supplies a revision. With older services, local windows refresh on
+focus and SSH windows poll.
 
 
 ## Instance-checked service retirement

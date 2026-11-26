@@ -1,5 +1,5 @@
 #include "ui_agent_info.h"
-#include "core/attention_navigation.h"
+#include "attention_navigation.h"
 #include <QGuiApplication>
 #include <QClipboard>
 #include <cstdio>

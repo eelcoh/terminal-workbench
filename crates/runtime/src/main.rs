@@ -1,4 +1,7 @@
 #[cfg(unix)]
+mod ssh_relay;
+
+#[cfg(unix)]
 fn agent_entry(entry: &str, mut args: impl Iterator<Item = std::ffi::OsString>) -> ! {
     use band_runtime::agent_hooks;
     let mut text = || {
@@ -107,6 +110,43 @@ fn main() {
     }
     if socket == "config-path" {
         std::process::exit(band_runtime::launch::config_path(args));
+    }
+    if socket == "ssh-relay" {
+        let (Some(state), None) = (args.next(), args.next()) else {
+            eprintln!("usage: band-session ssh-relay STATE");
+            std::process::exit(2);
+        };
+        if let Err(error) = ssh_relay::serve(std::path::Path::new(&state)) {
+            eprintln!("SSH relay: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if socket == "session-init" {
+        let (Some(state), Some(cwd), None) = (args.next(), args.next(), args.next()) else {
+            eprintln!("usage: band-session session-init STATE WORKING_DIRECTORY");
+            std::process::exit(2);
+        };
+        let result = (|| {
+            let runtime = std::env::current_exe()
+                .and_then(std::fs::canonicalize)
+                .map_err(|error| error.to_string())?;
+            let cwd = std::fs::canonicalize(cwd).map_err(|error| error.to_string())?;
+            let agent_bin = runtime.parent().ok_or("Runtime directory unavailable")?;
+            band_runtime::service::initialize(
+                std::path::Path::new(&state),
+                &runtime,
+                &cwd,
+                agent_bin,
+            )
+        })();
+        match result {
+            Ok(_) => return,
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
     }
     if socket == "agent-hook" || socket == "agent" {
         agent_entry(&socket.to_string_lossy(), args);

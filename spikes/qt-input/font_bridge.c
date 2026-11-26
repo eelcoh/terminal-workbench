@@ -1,6 +1,6 @@
 /* Reuse versioned field validation without resolving unused appearance files. */
 #include "font_bridge.h"
-#include "core/portable_config.h"
+#include "portable_config.h"
 bool workbench_font_defaults(const char *path,bool apple,char *family,size_t length,int *size,char *error,size_t capacity)
 {
     PortableConfig config;

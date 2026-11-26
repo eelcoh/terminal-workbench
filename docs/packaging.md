@@ -48,7 +48,9 @@ installs the newest green CI build that way (into `~/Applications` on macOS,
 `~/.local/opt` on Linux; `--dest` overrides). Without `gh`, download the
 artifact in a browser and run `just install-ci ~/Downloads/Band-macos-arm64.zip`,
 which installs it and clears the flag. A local build is never quarantined:
-`just package-install` builds and installs it in the same places.
+`just package-install` builds and installs the AppKit **Band Preview.app**
+on macOS and the Qt archive on Linux. Use `just package-install --qt` on
+macOS to install **Band.app**.
 A quarantined copy's first open has failed with `Band: Invalid argument (os
 error 22)` in `launch.log` (2026-11-01, macOS 26); after clearing the flag it
 opened normally.

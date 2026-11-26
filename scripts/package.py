@@ -20,8 +20,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / '.local/build/release'
+APPKIT_BUILD = ROOT / '.local/build/appkit-release'
 DIST = ROOT / 'dist'
 APP_ID = 'io.github.eelcoh.Band'
+APPKIT_NAME = 'Band Preview'
 AGENTS = ('band-codex', 'band-claude', 'band-copilot', 'band-pi', 'band-agent-hook')
 LAUNCHER = '''#!/bin/sh
 set -eu
@@ -47,6 +49,13 @@ def version():
 def architecture():
     machine = platform.machine().lower()
     return {'amd64': 'x86_64', 'aarch64': 'arm64'}.get(machine, machine)
+
+
+def release_archive(*, appkit=False):
+    if sys.platform == 'darwin':
+        name = 'Band-Preview' if appkit else 'Band'
+        return DIST / f'{name}-{version()}-macos-{architecture()}.zip'
+    return DIST / f'band-{version()}-linux-{architecture()}.tar.gz'
 
 
 def build_info(*, qt_bundled):
@@ -146,6 +155,29 @@ def check_macos_bundle(bundle):
         raise ValueError(f'Bundle loaded Qt from outside itself: {outside}')
 
 
+def assemble_appkit(parent, runtime, viewer):
+    bundle = parent / f'{APPKIT_NAME}.app'
+    contents = bundle / 'Contents'
+    macos = contents / 'MacOS'
+    resources = contents / 'Resources'
+    macos.mkdir(parents=True)
+    payload_files(resources / 'band', runtime, qt_bundled=False)
+    shutil.copy2(viewer, macos / 'band-mac')
+    shutil.copy2(ROOT / 'native/macos/Band.icns', resources / 'Band.icns')
+    for font in ('jetbrains-mono/JetBrainsMono-Regular.ttf', 'fira-code/FiraCode-Regular.ttf'):
+        shutil.copy2(ROOT / 'fonts' / font, resources)
+    (contents / 'Info.plist').write_bytes(plistlib.dumps(dict(
+        CFBundleExecutable='band-mac', CFBundleIdentifier='io.github.eelcoh.band.appkit-preview',
+        CFBundleName=APPKIT_NAME, CFBundleDisplayName=APPKIT_NAME, CFBundlePackageType='APPL',
+        CFBundleVersion=version(), CFBundleShortVersionString=version(),
+        CFBundleIconFile='Band.icns', NSHighResolutionCapable=True,
+        NSLocalNetworkUsageDescription='Band connects to your Linux hosts over SSH to display and manage your terminal sessions.')))
+    subprocess.run(['/usr/bin/codesign', '--force', '--deep', '--sign', '-', str(bundle)], check=True)
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
+    subprocess.run([str(macos / 'band-mac'), '--service-test'], check=True, timeout=60)
+    return bundle
+
+
 def archive_linux(root, destination):
     with tarfile.open(destination, 'w:gz') as archive:
         archive.add(root, arcname=root.name)
@@ -155,8 +187,13 @@ def archive_macos(bundle, destination):
     subprocess.run(['/usr/bin/ditto', '-c', '-k', '--keepParent', str(bundle), str(destination)], check=True)
 
 
-def build():
+def build(*, appkit=False):
     subprocess.run([sys.executable, str(ROOT / 'scripts/build-runtime.py'), '--release'], check=True)
+    if appkit:
+        subprocess.run(['cmake', '-S', str(ROOT / 'native/macos/client'), '-B', str(APPKIT_BUILD),
+                        '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release'], check=True)
+        subprocess.run(['cmake', '--build', str(APPKIT_BUILD), '--parallel'], check=True)
+        return
     subprocess.run(['cmake', '-S', str(ROOT / 'spikes/qt-input'), '-B', str(BUILD),
                     '-DCMAKE_BUILD_TYPE=Release', '-DBAND_TERMINAL_PROBE=ON'], check=True)
     targets = ['band-ui', *(['band-launcher'] if sys.platform == 'darwin' else [])]
@@ -166,16 +203,24 @@ def build():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--no-build', action='store_true', help='Package the existing release build')
+    parser.add_argument('--appkit', action='store_true', help='Package the native macOS preview')
     args = parser.parse_args()
     if sys.platform != 'darwin' and not sys.platform.startswith('linux'):
         parser.error('Packaging supports macOS and Linux')
+    if args.appkit and sys.platform != 'darwin':
+        parser.error('--appkit requires macOS')
     if not args.no_build:
-        build()
+        build(appkit=args.appkit)
     runtime = ROOT / 'target/release/band-session'
     DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='package-', dir=DIST) as directory:
         parent = Path(directory)
-        if sys.platform == 'darwin':
+        destination = release_archive(appkit=args.appkit)
+        if args.appkit:
+            bundle = assemble_appkit(parent, runtime, APPKIT_BUILD / 'band-mac')
+            destination.unlink(missing_ok=True)
+            archive_macos(bundle, destination)
+        elif sys.platform == 'darwin':
             sys.path.insert(0, str(ROOT / 'scripts'))
             from platform_launchers.macos_deploy import toolchain, deploy
             info = toolchain(BUILD / 'workbench-qt-tools.txt')
@@ -186,12 +231,10 @@ def main():
                                     deploy=lambda bundle, payload: deploy(bundle, payload, info, ROOT / 'native/macos/qt-deployment',
                                                                           qml_deploy_script=imports))
             check_macos_bundle(bundle)
-            destination = DIST / f'Band-{version()}-macos-{architecture()}.zip'
             destination.unlink(missing_ok=True)
             archive_macos(bundle, destination)
         else:
             root = assemble_linux(parent, runtime, BUILD / 'band-ui')
-            destination = DIST / f'{root.name}.tar.gz'
             archive_linux(root, destination)
     print(f'Release artifact: {destination}')
 

@@ -44,6 +44,7 @@ check: runtime-build
     python3 tests/build_env_test.py
     python3 tests/recovery_test.py target/debug/band-session
     python3 tests/session_service_test.py target/debug/band-session
+    python3 tests/ssh_relay_test.py target/debug/band-session
     python3 tests/service_startup_cleanup_test.py
     python3 tests/service_startup_cleanup_test.py
     python3 tests/lifecycle_smoke.py target/debug/band-session
@@ -69,8 +70,7 @@ package-tools-test:
     python3 tests/macos_packaging_tools_test.py
 
 # macOS: build the native client (native/macos/client) into .local/build/mac-client.
-mac-client-build:
-    cargo build --locked --bin band-session
+mac-client-build: runtime-build
     cmake -S native/macos/client -B .local/build/mac-client -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
     cmake --build .local/build/mac-client --parallel
 
@@ -88,6 +88,10 @@ mac-client-test: mac-client-build
     .local/build/mac-client/band-mac target/debug/band-session --self-test
     .local/build/mac-client/band-mac target/debug/band-session --service-test
 
+# Opt-in real SSH acceptance test. The Linux runtime path must be absolute.
+mac-forwarded-session-test host runtime: mac-client-build
+    python3 tests/macos_forwarded_session_test.py {{quote(host)}} {{quote(runtime)}}
+
 # Release artifact for this platform in dist/ (Band.app zip or Linux tar.gz).
 package:
     python3 scripts/package.py
@@ -97,9 +101,9 @@ package-test: package
     cargo build --locked --bin band-session
     python3 tests/package_test.py
 
-# Build, then install into ~/Applications (macOS) or ~/.local/opt (Linux).
-package-install *args: package
-    python3 scripts/install_build.py "$(ls -t dist/Band-*-macos-*.zip dist/band-*-linux-*.tar.gz 2>/dev/null | head -1)" {{args}}
+# Install AppKit Preview on macOS or Qt on Linux. Use --qt for Qt on macOS.
+package-install *args:
+    python3 scripts/install_build.py --build {{args}}
 
 # Newest green CI build, via gh, or a downloaded artifact:
 # just install-ci ~/Downloads/Band-macos-arm64.zip

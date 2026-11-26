@@ -54,6 +54,10 @@ jobs:
           done <<< "$commands"
           (( ${#failed[@]} == 0 )) || { printf 'FAILED: %s\n' "${failed[@]}"; exit 1; }
 
+      - name: AppKit client checks
+        if: ${{ !cancelled() }}
+        run: just mac-client-test
+
       # Logs the runner would otherwise discard, for diagnosis without another run.
       - name: Keep failure logs
         if: failure()

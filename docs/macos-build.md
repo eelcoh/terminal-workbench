@@ -65,8 +65,20 @@ terminal IDs and socket paths are preserved; older 32-character IDs need more ro
 
 The pinned Ghostty revision requires Zig 0.16.0. A newer package-manager version
 is not a substitute. If `zig version` already reports `0.16.0`, skip this section.
-Otherwise, run these commands from the repository directory. The checksums come
-from the [official Zig download index](https://ziglang.org/download/index.json).
+
+If Zig 0.16.0 is already installed in ZVM's default location and
+`.local/tools/zig` is absent, link that version into this checkout. The link
+scopes the compiler choice to Band's build and lets your shell keep the Zig
+version it uses for other projects.
+
+```sh
+"$HOME/.zvm/0.16.0/zig" version
+mkdir -p .local/tools
+ln -s "$HOME/.zvm/0.16.0" .local/tools/zig
+```
+
+For a standalone install, run these commands from the repository directory.
+The checksums come from the [official Zig download index](https://ziglang.org/download/index.json).
 
 ```sh
 case "$(uname -m)" in
@@ -135,7 +147,24 @@ just mac-client --state ~/.local/state/band    # your saved workspaces; close Ba
 just mac-client-test                           # its self-test
 ```
 
-It is not in `just package` yet; the installed app is still the Qt client.
+The AppKit client can also open an existing Band session on Linux with
+[`just mac-client --ssh HOST DIR`](remote-runtime.md#managed-appkit-session).
+Use **Edit → Find in Terminal** to search the focused pane’s retained
+output and scrollback. Search is literal and case-sensitive.
+Use **Go → Open Overview** to find a workspace or terminal in the current
+session. Search matches names, folders, programs and agent status.
+Use **Edit → Change project folder** to set where new shells for the
+workspace start. In an SSH session, enter a path on the Linux host.
+Terminal applications that enable mouse reporting receive clicks, drags and
+vertical wheel input. Hold Shift to select text or scroll through history.
+
+On macOS, `just package-install` installs **Band Preview.app** in
+`~/Applications`. Open that app for **File → Open SSH Session…**.
+`just package-install --qt` installs the Qt **Band.app**.
+`just package` still builds the Qt release archive for CI.
+When macOS asks for local network access, allow **Band Preview** to reach
+SSH hosts on your network. The setting is under **System Settings →
+Privacy & Security → Local Network**.
 
 Updating source does not update already running runtime processes. Close the
 window and start new terminals to exercise runtime changes.

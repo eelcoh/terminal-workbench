@@ -11,7 +11,8 @@ NSString *BandChordSymbols(BandChord chord);
 // list by words; Return runs the selected command, Escape closes.
 @interface CommandPalette : NSObject
 // entries: dictionaries with id, title, detail and keys.
-- (void)showOver:(NSWindow *)window entries:(NSArray<NSDictionary *> *)entries run:(void (^)(NSString *commandId))run;
+- (void)showOver:(NSWindow *)window placeholder:(NSString *)placeholder
+         entries:(NSArray<NSDictionary *> *)entries run:(void (^)(NSString *entryId))run;
 - (void)close;
 @property(readonly) BOOL visible;
 // The entries a query leaves, in order: every word must occur in the title or description.

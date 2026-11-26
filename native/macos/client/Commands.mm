@@ -78,7 +78,8 @@ NSString *BandChordSymbols(BandChord chord) {
         return YES;
     }]];
 }
-- (void)showOver:(NSWindow *)window entries:(NSArray<NSDictionary *> *)entries run:(void (^)(NSString *))run {
+- (void)showOver:(NSWindow *)window placeholder:(NSString *)placeholder
+         entries:(NSArray<NSDictionary *> *)entries run:(void (^)(NSString *))run {
     [self close];
     _entries = entries; _shown = entries; _run = run; _parent = window;
     const CGFloat width = MIN(560, window.frame.size.width - 80), height = 340;
@@ -90,7 +91,7 @@ NSString *BandChordSymbols(BandChord chord) {
     background.material = NSVisualEffectMaterialMenu; background.state = NSVisualEffectStateActive;
     _panel.contentView = background;
     _search = [[NSSearchField alloc] initWithFrame:NSMakeRect(12, height - 40, width - 24, 28)];
-    _search.placeholderString = @"Commands"; _search.delegate = self; _search.focusRingType = NSFocusRingTypeNone;
+    _search.placeholderString = placeholder; _search.delegate = self; _search.focusRingType = NSFocusRingTypeNone;
     _search.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     _table = [NSTableView new];
     _table.headerView = nil; _table.style = NSTableViewStyleInset; _table.rowHeight = 40; _table.backgroundColor = NSColor.clearColor;
@@ -107,23 +108,25 @@ NSString *BandChordSymbols(BandChord chord) {
     [_panel makeKeyAndOrderFront:nil];
     [_panel makeFirstResponder:_search];
     [_table reloadData];
-    [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    if (_shown.count) [_table selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
 }
 - (void)close {
     if (!_panel) return;
-    [_parent removeChildWindow:_panel];
-    [_panel orderOut:nil];
+    PalettePanel *panel = _panel;
     _panel = nil;
+    _run = nil;
+    [_parent removeChildWindow:panel];
+    [panel orderOut:nil];
     [_parent makeKeyWindow];
 }
-- (void)windowDidResignKey:(NSNotification *)notification { [self close]; }
+- (void)windowDidResignKey:(NSNotification *)notification { if (notification.object == _panel) [self close]; }
 - (void)runSelected {
     const NSInteger row = _table.selectedRow;
     if (row < 0 || row >= NSInteger(_shown.count)) return;
-    NSString *command = _shown[row][@"id"];
+    NSString *entry = _shown[row][@"id"];
     void (^run)(NSString *) = _run;
     [self close];
-    run(command);
+    run(entry);
 }
 - (void)controlTextDidChange:(NSNotification *)notification {
     _shown = [CommandPalette filter:_entries query:_search.stringValue];
@@ -148,12 +151,14 @@ NSString *BandChordSymbols(BandChord chord) {
     NSDictionary *entry = _shown[row];
     NSTableCellView *cell = [NSTableCellView new];
     NSTextField *title = [NSTextField labelWithString:entry[@"title"]], *detail = [NSTextField labelWithString:entry[@"detail"]], *keys = [NSTextField labelWithString:entry[@"keys"]];
+    title.lineBreakMode = NSLineBreakByTruncatingTail;
     detail.font = [NSFont systemFontOfSize:11]; detail.textColor = NSColor.secondaryLabelColor; detail.lineBreakMode = NSLineBreakByTruncatingTail;
     keys.textColor = NSColor.secondaryLabelColor; keys.alignment = NSTextAlignmentRight;
     for (NSTextField *field in @[title, detail, keys]) { field.translatesAutoresizingMaskIntoConstraints = NO; [cell addSubview:field]; }
     [keys setContentCompressionResistancePriority:NSLayoutPriorityRequired forOrientation:NSLayoutConstraintOrientationHorizontal];
     [NSLayoutConstraint activateConstraints:@[
         [title.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:6], [title.topAnchor constraintEqualToAnchor:cell.topAnchor constant:4],
+        [title.trailingAnchor constraintLessThanOrEqualToAnchor:keys.leadingAnchor constant:-12],
         [detail.leadingAnchor constraintEqualToAnchor:title.leadingAnchor], [detail.topAnchor constraintEqualToAnchor:title.bottomAnchor constant:1],
         [detail.trailingAnchor constraintLessThanOrEqualToAnchor:keys.leadingAnchor constant:-12],
         [keys.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-8], [keys.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];

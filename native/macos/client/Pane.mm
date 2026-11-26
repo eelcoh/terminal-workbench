@@ -37,8 +37,10 @@ NSNotificationName const PaneFactsChanged = @"PaneFactsChanged";
         return;
     }
     sockaddr_un address{}; address.sun_family = AF_UNIX;
-    strlcpy(address.sun_path, control.fileSystemRepresentation, sizeof(address.sun_path));
+    if (strlcpy(address.sun_path, control.fileSystemRepresentation, sizeof(address.sun_path)) >= sizeof(address.sun_path)) return;
     _fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    const int noSignal = 1;
+    setsockopt(_fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal));
     const char *request = _request.UTF8String;
     if (connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0 || write(_fd, request, strlen(request)) != ssize_t(strlen(request))) { [self close]; return; }
     _buffer = [NSMutableData new];
@@ -145,9 +147,16 @@ NSNotificationName const PaneFactsChanged = @"PaneFactsChanged";
 }
 - (BOOL)needsInput { return _agentTag > 0 && _agentTag <= 7 && _stateTag == 2; }
 
-- (NSString *)kind { return self.appId ? @"app" : self.agent.length ? @"agent" : @"shell"; }
-- (NSString *)symbol { return self.appId ? @"square.grid.2x2" : self.agent.length ? @"waveform.path.ecg" : @"terminal"; }
+- (BOOL)hostPane { return self.appId.length > 6 && [self.appId hasPrefix:@"_host-"]; }
+- (NSString *)kind { return self.hostPane ? @"SSH" : self.appId ? @"app" : self.agent.length ? @"agent" : @"shell"; }
+- (NSString *)symbol { return self.hostPane ? @"globe" : self.appId ? @"square.grid.2x2" : self.agent.length ? @"waveform.path.ecg" : @"terminal"; }
 - (NSString *)name {
+    if (self.hostPane) {
+        NSString *hostID = [[[self.appId substringFromIndex:6] componentsSeparatedByString:@"_"] firstObject];
+        if (self.savedName.length && ![self.savedName isEqualToString:hostID] && ![self.savedName isEqualToString:self.appId])
+            return self.savedName;
+        return self.sshDestination ?: hostID;
+    }
     NSString *name = self.appId ?: self.agent.length ? self.agent : _process;
     return name.length ? name : (self.savedName ?: @"Terminal");
 }
@@ -157,6 +166,7 @@ NSNotificationName const PaneFactsChanged = @"PaneFactsChanged";
     return [_cwd hasPrefix:[home stringByAppendingString:@"/"]] ? [@"~" stringByAppendingString:[_cwd substringFromIndex:home.length]] : _cwd;
 }
 - (NSString *)place {
+    if (self.hostPane) return self.sshDestination ?: @"";
     if (!_contextAvailable) return _remote ? @"Remote session" : @"";
     if (!_repository.length) return self.folder;
     NSMutableArray<NSString *> *parts = [@[_repository] mutableCopy];
@@ -166,6 +176,7 @@ NSNotificationName const PaneFactsChanged = @"PaneFactsChanged";
     return [parts componentsJoinedByString:@" · "];
 }
 - (NSString *)shortPlace {
+    if (self.hostPane) return self.sshDestination ?: @"";
     if (!_contextAvailable) return _remote ? @"Remote session" : @"";
     return _repository.length ? _repository : self.folder;
 }

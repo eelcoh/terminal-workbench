@@ -4,6 +4,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -64,6 +65,20 @@ def main():
             assert exchange(state,dict(protocol=1,method="catalog.read"))["data"]==data
             assert "catalog.read" in status["methods"]
             assert (state/'workspaces.json').read_bytes()==saved and (state/'workspaces.json').stat().st_mtime_ns==stamp
+            # A quiet catalog watch leaves the service free to handle commands.
+            revision = exchange(state, dict(protocol=1, method="catalog.read"))["revision"]
+            workspace = data["workspaces"][0]
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as watcher:
+                watcher.settimeout(4)
+                watcher.connect(str(endpoint(state)))
+                watcher.sendall(json.dumps(dict(protocol=1, method="catalog.watch", revision=revision)).encode() + b"\n")
+                assert "catalog.watch" in call("health")["methods"]
+                assert not select.select([watcher], [], [], 0.1)[0]
+                call("workspace.rename", workspace["id"], "Watch update")
+                with watcher.makefile("rb") as stream:
+                    assert json.loads(stream.readline()) == {"protocol": 1, "ok": True, "changed": True}
+            assert exchange(state, dict(protocol=1, method="catalog.watch", revision=revision))["changed"]
+            assert call("workspace.rename", workspace["id"], workspace["name"])["data"] == data
             # One-terminal status is readonly, including with a live attachment.
             assert call("terminal.status","spike")["state"]=="running"
             assert request(state,runtime,root/'other',"terminal.status","spike")["state"]=="running"
@@ -122,7 +137,9 @@ def main():
             assert call()["data"] == data and not dead.exists()
             health = call("health")
             assert next(t for t in health["terminals"] if t["id"] == "main-2")["state"] == "stopped"
-            stop_service(); assert call()["data"] == data and not dead.exists()
+            stop_service()
+            subprocess.run([runtime, "session-init", state, root], check=True, timeout=15)
+            assert call("catalog.read")["data"] == data and not dead.exists()
             # Explicit single-terminal recovery preserves siblings, identity and themes.
             call("terminal.recover", "main-2")
             connection, _, _ = attach(dead)

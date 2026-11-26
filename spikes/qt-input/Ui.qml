@@ -161,7 +161,11 @@ ApplicationWindow {
     property bool pendingTerminalAction: false
     property var stopTargets: []
     readonly property bool stopTargetsValid: stopTargets.length > 0 && stopTargets.every(identity => identityIndex(identity) >= 0)
-    function actionExists() { return actionKind === "session-stop" ? stopTargets.length > 0 : actionKind === "workspace-close" ? spaceIds.indexOf(actionTarget) >= 0 : identityIndex(actionTarget) >= 0 }
+    function actionExists() {
+        if (actionKind === "session-stop") return stopTargets.length > 0
+        if (actionKind === "workspace-close" || actionKind === "workspace-move") return spaceIds.indexOf(actionTarget) >= 0
+        return identityIndex(actionTarget) >= 0
+    }
     readonly property string workspaceRemovalContext: {
         const index = spaceIds.indexOf(actionTarget)
         return index < 0 ? "" : spaces[index] + " · " + counts[index] + (counts[index] === 1 ? " terminal" : " terminals")
@@ -175,12 +179,23 @@ ApplicationWindow {
         else if (appMenu.visible) appMenu.close()
         else { pendingTerminalAction = false; Qt.callLater(function() { if (actionExists()) terminalAction.open() }) }
     }
-    function requestWorkspaceClose(identity) {
+    function requestWorkspaceAction(identity, kind) {
         if (studySession.busy || terminalAction.visible || spaceIds.indexOf(identity) < 0 || createDialog.visible || appearance.visible || dragSlot >= 0) return
-        actionTarget = identity; actionKind = "workspace-close"; pendingTerminalAction = true
+        actionTarget = identity; actionKind = kind; pendingTerminalAction = true
         if (drawer.visible) drawer.close()
         else if (appMenu.visible) appMenu.close()
         else { pendingTerminalAction = false; Qt.callLater(function() { if (actionExists()) terminalAction.open() }) }
+    }
+    function requestWorkspaceClose(identity) { requestWorkspaceAction(identity, "workspace-close") }
+    function workspaceTakeoverTargets(identity) {
+        const space = spaceIds.indexOf(identity), targets = []
+        if (space < 0) return targets
+        for (let i = 0; i < terminalModel.count; ++i) {
+            const pane = panel(i)
+            if (pane && pane.spaceIndex === space && pane.terminal.attachment === "elsewhere" && pane.lifecycle.state !== "stopped")
+                targets.push(pane)
+        }
+        return targets
     }
     function exitedTerminal(identity) {
         const i = identityIndex(identity), pane = i < 0 ? null : panel(i)
@@ -200,6 +215,11 @@ ApplicationWindow {
         if (!actionExists() || studySession.busy) return
         if (actionKind === "session-stop") { if (stopTargetsValid) studySession.stopTerminals(stopTargets) }
         else if (actionKind === "workspace-close") studySession.closeWorkspace(actionTarget)
+        else if (actionKind === "workspace-move") {
+            for (const pane of workspaceTakeoverTargets(actionTarget))
+                studySession.reconnect(pane.terminal, pane.terminalId, true)
+            terminalAction.close()
+        }
         else if (actionKind === "close") studySession.closeTerminal(actionTarget)
         else { const pane = panel(identityIndex(actionTarget)); studySession.reconnect(pane.terminal, actionTarget, true); terminalAction.close() }
     }
@@ -1538,6 +1558,7 @@ ApplicationWindow {
         MenuAction { objectName: "renameWorkspaceMenuItem"; text: "Rename workspace…"; keyHint: studyShortcuts.labels["rename-workspace"] || ""; enabled: window.spaces.length > 0 && !window.overview && !studySession.busy; onTriggered: window.editWorkspace("rename") }
         MenuAction { objectName: "workspaceFolderMenuItem"; text: "Workspace folder…"; keyHint: studyShortcuts.labels["workspace-folder"] || ""; enabled: window.spaces.length > 0 && !window.overview && !studySession.busy; onTriggered: window.editWorkspace("folder") }
         MenuAction { objectName: "removeWorkspaceMenuItem"; text: "Remove workspace…"; enabled: window.spaces.length > 0 && !studySession.busy; onTriggered: window.requestWorkspaceClose(window.spaceIds[window.workspace]) }
+        MenuAction { objectName: "takeoverWorkspaceMenuItem"; text: "Take over workspace…"; enabled: !studySession.busy && window.workspaceTakeoverTargets(window.spaceIds[window.workspace]).length > 0; onTriggered: window.requestWorkspaceAction(window.spaceIds[window.workspace], "workspace-move") }
         MenuRule {}
         MenuAction { objectName: "appearanceMenuItem"; text: "Appearance…"; keyHint: studyShortcuts.labels["appearance"] || ""; enabled: window.spaces.length > 0 && !window.overview; onTriggered: window.openAppearance() }
         MenuAction { objectName: "terminalSearchMenuItem"; text: window.overview ? "Find in Overview" : "Find in terminal"; keyHint: studyShortcuts.labels["terminal-search"] || ""; enabled: commandRegistry.find("terminal-search").available; onTriggered: window.dispatchCommand("terminal-search") }
@@ -1684,19 +1705,19 @@ ApplicationWindow {
         id: terminalAction; objectName: "terminalActionDialog"; anchors.centerIn: parent; modal: true; focus: true
         width: Math.min(440, window.width - 64); padding: Design.space2xl
         closePolicy: studySession.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
-        title: window.actionKind === "session-stop" ? "Stop all terminals?" : window.actionKind === "workspace-close" ? "Remove workspace?" : window.actionKind === "close" ? "Close terminal?" : "Move terminal here?"
+        title: window.actionKind === "session-stop" ? "Stop all terminals?" : window.actionKind === "workspace-close" ? "Remove workspace?" : window.actionKind === "workspace-move" ? "Take over workspace?" : window.actionKind === "close" ? "Close terminal?" : "Move terminal here?"
         background: Rectangle { color: window.chrome.raised; radius: Design.radiusXl; border.color: window.chrome.border; SurfaceShadow {} }
         header: Label { text: terminalAction.title; padding: Design.space2xl; bottomPadding: Design.spaceM; color: window.chrome.foreground; font.pixelSize: Design.textTitle }
         contentItem: Column {
             spacing: Design.spaceXl
-            Label { width: parent.width; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: window.chrome.muted; font.pixelSize: Design.textSmall; text: window.actionKind === "session-stop" ? window.stopTargets.length + (window.stopTargets.length === 1 ? " saved terminal" : " saved terminals") + " · All workspaces and windows in this session" : window.actionKind === "workspace-close" ? window.workspaceRemovalContext : window.actionContext }
-            Label { width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.chrome.foreground; text: window.actionKind === "session-stop" ? "Stop these terminals’ shells and foreground jobs. Keep workspaces, folders, names and saved appearance. Terminals created after this confirmation opened are excluded. Windows stay open; starting fresh shells later requires an explicit action." : window.actionKind === "workspace-close" ? "Remove this workspace and all of its terminals. Running processes in this workspace will be stopped. Other workspaces keep running." : window.actionKind === "close" ? "Stop this terminal’s process and remove it from the workspace. Other terminals keep running." : "Continue the same process in this window. The other window will release control." }
+            Label { width: parent.width; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: window.chrome.muted; font.pixelSize: Design.textSmall; text: window.actionKind === "session-stop" ? window.stopTargets.length + (window.stopTargets.length === 1 ? " saved terminal" : " saved terminals") + " · All workspaces and windows in this session" : window.actionKind === "workspace-close" || window.actionKind === "workspace-move" ? window.workspaceRemovalContext : window.actionContext }
+            Label { width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.chrome.foreground; text: window.actionKind === "session-stop" ? "Stop these terminals’ shells and foreground jobs. Keep workspaces, folders, names and saved appearance. Terminals created after this confirmation opened are excluded. Windows stay open; starting fresh shells later requires an explicit action." : window.actionKind === "workspace-close" ? "Remove this workspace and all of its terminals. Running processes in this workspace will be stopped. Other workspaces keep running." : window.actionKind === "workspace-move" ? "Continue the workspace’s running terminals in this window. The other viewers will release input." : window.actionKind === "close" ? "Stop this terminal’s process and remove it from the workspace. Other terminals keep running." : "Continue the same process in this window. The other window will release control." }
             Label { width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.chrome.waiting; visible: window.actionKind === "session-stop" && !window.stopTargetsValid; text: "A confirmed terminal was removed. Cancel and reopen this confirmation to review the current session." }
             Label { width: parent.width; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: window.chrome.waiting; text: studySession.error; visible: text.length > 0 }
             Row {
                 x: parent.width - width; spacing: Design.spaceXs   // the decision sits on the right
                 QuietButton { id: cancelTerminalAction; objectName: "cancelTerminalAction"; Keys.onPressed: event => { if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { terminalAction.close(); event.accepted = true } else event.accepted = false }; text: "Cancel"; enabled: !studySession.busy; onClicked: terminalAction.close() }
-                QuietButton { id: confirmTerminalAction; objectName: "confirmTerminalAction"; primary: true; Keys.onPressed: event => { if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { window.performTerminalAction(); event.accepted = true } else event.accepted = false }; text: studySession.busy ? "Working…" : window.actionKind === "session-stop" ? "Stop terminals" : window.actionKind === "workspace-close" ? "Remove workspace" : window.actionKind === "close" ? "Close terminal" : "Move here"; enabled: !studySession.busy && (window.actionKind !== "session-stop" || window.stopTargetsValid); onClicked: window.performTerminalAction() }
+                QuietButton { id: confirmTerminalAction; objectName: "confirmTerminalAction"; primary: true; Keys.onPressed: event => { if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { window.performTerminalAction(); event.accepted = true } else event.accepted = false }; text: studySession.busy ? "Working…" : window.actionKind === "session-stop" ? "Stop terminals" : window.actionKind === "workspace-close" ? "Remove workspace" : window.actionKind === "workspace-move" ? "Take over workspace" : window.actionKind === "close" ? "Close terminal" : "Move here"; enabled: !studySession.busy && (window.actionKind !== "session-stop" || window.stopTargetsValid) && (window.actionKind !== "workspace-move" || window.workspaceTakeoverTargets(window.actionTarget).length > 0); onClicked: window.performTerminalAction() }
             }
         }
         onOpened: { studySession.clearError(); cancelTerminalAction.forceActiveFocus(Qt.TabFocusReason) }

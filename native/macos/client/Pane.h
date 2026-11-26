@@ -11,14 +11,17 @@
 @property NSString *savedName;   // the catalog's name, shown until the runtime answers
 @property NSString *socket;      // the session socket; nil until a disposable runtime exists
 @property NSString *appId;       // an app pane's ID, or nil
+@property NSString *sshDestination; // destination saved by a New Host Pane launcher
 // Its share of the strip (0: config.conf's), or the whole of it. The window's own; not saved yet.
 @property double width;
 @property BOOL full;
+@property BOOL forwarded;
 
 @property(readonly) NSString *process, *cwd, *repository, *branch, *worktree, *agent, *state;
 @property(readonly) BOOL contextAvailable, remote, detached, dirty, needsInput;
 
-@property(readonly) NSString *kind;        // shell, app or agent
+@property(readonly) BOOL hostPane;
+@property(readonly) NSString *kind;        // shell, app, agent or SSH
 @property(readonly) NSString *symbol;      // its SF Symbol
 @property(readonly) NSString *name;        // the program, app or agent
 @property(readonly) NSString *place;       // the pane header's: repository and branch, or the folder

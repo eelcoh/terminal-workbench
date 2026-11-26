@@ -1,5 +1,5 @@
 #include "app_bridge.h"
-#include "core/portable_config.h"
+#include "portable_config.h"
 int workbench_app_definitions(const char *path,bool apple,WorkbenchApp *out,int capacity,char *error,size_t length)
 {
     PortableConfig config;PortableApps *apps=calloc(1,sizeof(*apps));

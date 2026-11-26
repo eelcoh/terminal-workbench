@@ -1,5 +1,6 @@
 #import "Workspace.h"
 #import "Common.h"
+#import "SessionService.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -25,7 +26,19 @@ static BandTheme savedTheme(NSString *state, id identity) {
     return theme;
 }
 
-NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString *state, NSArray<Workspace *> *previous) {
+static NSString *hostPaneDestination(id command) {
+    // The Qt host launcher stores a quoted destination before any optional remote command.
+    NSString *prefix = @"ssh -t -- '";
+    if (![command isKindOfClass:NSString.class] || ![command hasPrefix:prefix]) return nil;
+    NSString *arguments = [command substringFromIndex:prefix.length];
+    const NSUInteger close = [arguments rangeOfString:@"'"].location;
+    if (!close || close > 255) return nil;
+    NSString *destination = [arguments substringToIndex:close];
+    return [destination rangeOfString:@"^[A-Za-z0-9_@.:%\\[\\]-]+$" options:NSRegularExpressionSearch].location == NSNotFound ? nil : destination;
+}
+
+NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString *state, NSString *host, NSArray<Workspace *> *previous) {
+    const BOOL forwarded = host.length != 0;
     NSMutableDictionary<NSString *, Workspace *> *knownWorkspaces = [NSMutableDictionary new];
     NSMutableDictionary<NSString *, Pane *> *knownPanes = [NSMutableDictionary new];
     for (Workspace *workspace in previous) {
@@ -33,29 +46,46 @@ NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString 
         for (Pane *pane in workspace.panes) if (pane.identity) knownPanes[pane.identity] = pane;
     }
     NSMutableArray<Workspace *> *workspaces = [NSMutableArray new];
+    NSMutableSet<NSString *> *seen = [NSMutableSet new];
     NSArray *entries = [catalog[@"workspaces"] isKindOfClass:NSArray.class] ? catalog[@"workspaces"] : @[];
     for (NSDictionary *entry in entries) {
+        if (![entry isKindOfClass:NSDictionary.class]) continue;
         NSString *identity = entry[@"id"];
-        if (![entry isKindOfClass:NSDictionary.class] || ![identity isKindOfClass:NSString.class]) continue;
+        if (!BandValidSessionIdentity(identity) || [seen containsObject:identity]) continue;
+        [seen addObject:identity];
         Workspace *workspace = knownWorkspaces[identity] ?: [Workspace new];
         workspace.identity = identity;
+        workspace.sessionState = state;
+        workspace.hostLabel = host;
         workspace.name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : @"Workspace";
-        workspace.theme = savedTheme(state, identity);
+        workspace.directory = [entry[@"directory"] isKindOfClass:NSString.class] ? entry[@"directory"] : nil;
+        workspace.theme = forwarded ? BandCurrentSettings.theme : savedTheme(state, identity);
         NSMutableArray<Pane *> *panes = [NSMutableArray new];
-        for (NSDictionary *terminal in entry[@"terminals"]) {
+        NSArray *terminals = [entry[@"terminals"] isKindOfClass:NSArray.class] ? entry[@"terminals"] : @[];
+        for (NSDictionary *terminal in terminals) {
+            if (![terminal isKindOfClass:NSDictionary.class]) continue;
             NSString *terminalId = terminal[@"id"], *name = terminal[@"name"];
-            if (![terminalId isKindOfClass:NSString.class]) continue;
+            if (!BandValidSessionIdentity(terminalId) || [seen containsObject:terminalId]) continue;
+            [seen addObject:terminalId];
             Pane *pane = knownPanes[terminalId];
             if (!pane) {
                 pane = [Pane new];
                 pane.identity = terminalId;
+                pane.forwarded = forwarded;
                 pane.socket = [state stringByAppendingPathComponent:[terminalId stringByAppendingPathExtension:@"sock"]];
             }
-            pane.savedName = [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal";
+            NSString *newName = [name isKindOfClass:NSString.class] && name.length ? name : @"Terminal";
+            NSString *oldApp = pane.appId, *oldDestination = pane.sshDestination;
             NSDictionary *app = terminal[@"app"];
             pane.appId = [app isKindOfClass:NSDictionary.class] && [app[@"id"] isKindOfClass:NSString.class] ? app[@"id"] : nil;
+            pane.sshDestination = pane.hostPane ? hostPaneDestination(app[@"command"]) : nil;
+            const BOOL changed = ![pane.savedName isEqualToString:newName] ||
+                (oldApp != pane.appId && ![oldApp isEqualToString:pane.appId]) ||
+                (oldDestination != pane.sshDestination && ![oldDestination isEqualToString:pane.sshDestination]);
+            pane.savedName = newName;
             // Following a runtime's facts attaches nothing: every pane is described, in every workspace.
             [pane watch];
+            if (changed) [NSNotificationCenter.defaultCenter postNotificationName:PaneFactsChanged object:pane];
             [panes addObject:pane];
         }
         workspace.panes = panes;

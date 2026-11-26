@@ -75,7 +75,8 @@ checkout: `just config-path` finds it, and `just config-init` writes an example
 
 ```text
 crates/runtime/      Rust runtime, session service, window launcher and agent hooks
-spikes/qt-input/     Qt Quick client (C++/QML); core/ holds its pure C contracts
+spikes/qt-input/     Qt Quick client (C++/QML)
+clients/shared/      Toolkit-free client contracts (C)
 native/              macOS and Linux platform adapters
 scripts/             Build, staging, preview management and diagnostics (Python)
 tests/               Real PTY, service and isolated graphical checks

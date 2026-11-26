@@ -20,11 +20,12 @@
     _state = [NSTextField labelWithString:@""]; _state.font = [NSFont systemFontOfSize:12];
     // Uncommitted changes in the pane's worktree.
     _dirty = [NSView new]; _dirty.wantsLayer = YES; _dirty.layer.cornerRadius = 3; _dirty.toolTip = @"Uncommitted changes";
-    _terminal = [[TerminalView alloc] initWithSocket:pane.socket];
+    _terminal = [[TerminalView alloc] initWithSocket:pane.socket forwarded:pane.forwarded];
     // A disposable pane's runtime exists from here on; its facts can be followed.
     if (!pane.socket) { pane.socket = _terminal.socketPath; [pane watch]; }
     for (NSView *view in @[_icon, _name, _place, _dirty, _state, _terminal]) [self addSubview:view];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(factsChanged) name:PaneFactsChanged object:pane];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(factsChanged) name:BandTerminalAttachmentChanged object:_terminal];
     self.theme = BandCurrentSettings.theme;
     return self;
 }
@@ -36,7 +37,8 @@
     NSString *name = _pane.name, *place = _pane.place;
     _name.stringValue = name;
     _place.stringValue = [place isEqualToString:name] ? @"" : place;
-    _state.stringValue = _pane.state;
+    _state.stringValue = _pane.state.length ? _pane.state : (_pane.forwarded && _terminal.live ? @"Input here" : @"");
+    _state.toolTip = _terminal.live ? @"Input in this window" : _terminal.status;
     _state.textColor = _pane.needsInput ? [self tone:@"waiting"] : [_pane.state isEqualToString:@"Ready"] ? [self tone:@"ready"] : mix(_theme.background, _theme.foreground, 0.65);
     _dirty.hidden = !_pane.dirty;
     self.needsLayout = YES;

@@ -1,5 +1,8 @@
 #import "TerminalView.h"
 #import "Common.h"
+#include "search_bridge.h"
+
+NSNotificationName const BandTerminalAttachmentChanged = @"BandTerminalAttachmentChanged";
 #import <CoreText/CoreText.h>
 #include <vector>
 #include <sys/socket.h>
@@ -19,13 +22,25 @@
     GhosttyRenderStateRowCells _cells;
     GhosttyKeyEncoder _encoder;
     GhosttyKeyEvent _event;
+    GhosttyMouseEncoder _mouse;
+    GhosttyMouseEvent _mouseEvent;
+    NSUInteger _reportedButtons;
+    NSTrackingArea *_mouseArea;
     std::vector<std::vector<Cell>> _grid;
     std::vector<uint8_t> _inbox, _snapshot;
+    std::vector<unsigned char> _findMask;
+    WorkbenchSearch *_find;
+    NSString *_findText;
+    void (^_findUpdate)(NSString *, BOOL);
+    BOOL _findDirty, _findPending, _findComplete;
+    int _findDirection, _findColumns, _findRows;
     size_t _snapshotSize;
     BOOL _restored;
     NSString *_status;
     NSButton *_action;
-    BOOL _takeover;
+    BOOL _takeover, _forwarded;
+    NSUInteger _connectionAttempt;
+    int _forwardedRetries;
     NSTask *_task;
     dispatch_source_t _source;
     int _fd;
@@ -60,8 +75,9 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     if (view->_live) [view send:16 bytes:bytes length:size];
 }
 
-- (instancetype)initWithSocket:(NSString *)socket {
+- (instancetype)initWithSocket:(NSString *)socket forwarded:(BOOL)forwarded {
     self = [super initWithFrame:NSZeroRect];
+    _forwarded = forwarded;
     _fd = -1; _columns = 80; _lines = 24; _status = @"Connecting…";
     _theme = BandCurrentSettings.theme;
     [self loadFont];
@@ -71,6 +87,8 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_render_state_row_cells_new(nullptr, &_cells);
     ghostty_key_encoder_new(nullptr, &_encoder);
     ghostty_key_event_new(nullptr, &_event);
+    ghostty_mouse_encoder_new(nullptr, &_mouse);
+    ghostty_mouse_event_new(nullptr, &_mouseEvent);
     ghostty_selection_gesture_event_new(nullptr, &_press, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS);
     ghostty_selection_gesture_event_new(nullptr, &_drag, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG);
     ghostty_selection_gesture_event_new(nullptr, &_release, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_RELEASE);
@@ -81,7 +99,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     _action = [NSButton buttonWithTitle:@"" target:self action:@selector(act:)];
     _action.controlSize = NSControlSizeSmall; _action.bezelStyle = NSBezelStyleRounded; _action.hidden = YES;
     [self addSubview:_action];
-    if (socket) { _socketPath = socket; [self connectAfter:95]; }
+    if (socket) { _socketPath = socket; _forwardedRetries = forwarded ? 5 : 0; [self connectAfter:95]; }
     else [self startRuntime];
     return self;
 }
@@ -134,13 +152,23 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     NSString *control = [[_socketPath stringByDeletingPathExtension] stringByAppendingPathExtension:@"ctl"];
     if (tries > 100) { [self fail:@"Stopped"]; return; }
     if (![NSFileManager.defaultManager fileExistsAtPath:control]) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ [self connectAfter:tries + 1]; });
+        const NSUInteger attempt = _connectionAttempt;
+        __weak TerminalView *weak = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            TerminalView *view = weak;
+            if (view && attempt == view->_connectionAttempt) [view connectAfter:tries + 1];
+        });
         return;
     }
     sockaddr_un address{}; address.sun_family = AF_UNIX;
-    strlcpy(address.sun_path, control.fileSystemRepresentation, sizeof(address.sun_path));
+    if (strlcpy(address.sun_path, control.fileSystemRepresentation, sizeof(address.sun_path)) >= sizeof(address.sun_path)) {
+        [self fail:@"Terminal socket path is too long"];
+        return;
+    }
     _fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (connect(_fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) != 0) { close(_fd); _fd = -1; [self fail:@"Stopped"]; return; }
+    const int noSignal = 1;
+    setsockopt(_fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal));
     // An ordinary attach with a snapshot (ATS1), never the takeover (ATM1): a
     // terminal another window has answers "a window is already attached".
     // ATM1 is the takeover, sent only after the user's Move Here.
@@ -154,9 +182,13 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 }
 
 - (void)fail:(NSString *)status {
+    _reportedButtons = 0;
+    _dragging = NO;
+    [self invalidateFind];
     // A shell that ended while attached has stopped like one found stopped.
     if ([status isEqualToString:@"a window is already attached"]) status = @"Open in another window";
-    else if ([status isEqualToString:@"Disconnected"]) status = @"Stopped";
+    else if ([status isEqualToString:@"Disconnected"] || [status isEqualToString:@"Stopped"])
+        status = _forwarded ? @"Connection unavailable" : @"Stopped";
     _status = status; _live = NO;
     if (_source) { dispatch_source_cancel(_source); _source = nil; }
     if (_fd >= 0) { close(_fd); _fd = -1; }
@@ -164,18 +196,31 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     self.needsDisplay = YES;
 }
 - (NSString *)status { return _live ? nil : _status; }
+- (void)markRemoteStopped {
+    if (!_forwarded || ![self.status isEqualToString:@"Connection unavailable"]) return;
+    _status = @"Stopped";
+    [self showAction];
+    self.needsDisplay = YES;
+}
 - (void)showAction {
     const BOOL elsewhere = [_status isEqualToString:@"Open in another window"], stopped = [_status isEqualToString:@"Stopped"] && !_task;
-    _action.hidden = _live || !(elsewhere || stopped);
-    _action.title = elsewhere ? @"Move Here" : @"Start New Shell";
+    const BOOL unavailable = _forwarded && [_status isEqualToString:@"Connection unavailable"];
+    _action.hidden = _live || !(elsewhere || stopped || unavailable);
+    _action.title = elsewhere ? @"Move Here" : unavailable ? @"Check Terminal" : @"Start New Shell";
     [_action sizeToFit];
     _action.frameOrigin = NSMakePoint(12, 34);
+    [NSNotificationCenter.defaultCenter postNotificationName:BandTerminalAttachmentChanged object:self];
 }
 - (void)act:(id)sender {
     if ([_status isEqualToString:@"Open in another window"]) [self attach:YES];
     else [self.owner terminalWantsNewShell:self];
 }
 - (void)attach:(BOOL)takeover {
+    _reportedButtons = 0;
+    if (_mouse) ghostty_mouse_encoder_reset(_mouse);
+    [self invalidateFind];
+    _forwardedRetries = _forwarded && !takeover ? 5 : 0;
+    ++_connectionAttempt;
     if (_source) { dispatch_source_cancel(_source); _source = nil; }
     if (_fd >= 0) { close(_fd); _fd = -1; }
     _inbox.clear(); _snapshot.clear(); _snapshotSize = 0; _restored = NO; _live = NO;
@@ -209,25 +254,45 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
 - (void)readSocket {
     uint8_t buffer[65536];
     const ssize_t count = read(_fd, buffer, sizeof(buffer));
-    if (count <= 0) { [self fail:_live ? @"Disconnected" : @"Stopped"]; return; }
+    if (count <= 0) {
+        if (!_live && !_restored && _inbox.empty() && _forwardedRetries > 0) {
+            --_forwardedRetries;
+            [self fail:@"Connecting…"];
+            const NSUInteger attempt = _connectionAttempt;
+            __weak TerminalView *weak = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                TerminalView *view = weak;
+                if (view && attempt == view->_connectionAttempt) [view connectAfter:95];
+            });
+        } else [self fail:_live ? @"Disconnected" : @"Stopped"];
+        return;
+    }
     _inbox.insert(_inbox.end(), buffer, buffer + count);
     size_t at = 0;
     // Frames: a kind byte, a big-endian length, the payload (docs/spike-protocol.md).
     while (_inbox.size() - at >= 5) {
         const uint8_t kind = _inbox[at];
         const size_t length = (size_t(_inbox[at + 1]) << 24) | (size_t(_inbox[at + 2]) << 16) | (size_t(_inbox[at + 3]) << 8) | _inbox[at + 4];
+        if (length > 65536) { [self fail:@"Invalid terminal frame"]; return; }
         if (_inbox.size() - at - 5 < length) break;
         const uint8_t *payload = _inbox.data() + at + 5;
         if (kind == 4) { [self fail:[[NSString alloc] initWithBytes:payload length:length encoding:NSUTF8StringEncoding] ?: @"Rejected"]; return; }
         if (kind == 10) { [self fail:@"Open in another window"]; return; }
-        if (kind == 7 && length == 4 && !_restored) _snapshotSize = (size_t(payload[0]) << 24) | (size_t(payload[1]) << 16) | (size_t(payload[2]) << 8) | payload[3];
+        if (kind == 7 && length == 4 && !_restored) {
+            _snapshotSize = (size_t(payload[0]) << 24) | (size_t(payload[1]) << 16) | (size_t(payload[2]) << 8) | payload[3];
+            if (_snapshotSize > 64 * 1024 * 1024) { [self fail:@"Terminal snapshot is too large"]; return; }
+        }
         else if (kind == 8 && !_restored && _snapshot.size() + length <= _snapshotSize) _snapshot.insert(_snapshot.end(), payload, payload + length);
         else if (kind == 9 && !_restored && _snapshot.size() == _snapshotSize) { if (![self restore]) { [self fail:@"Snapshot failed"]; return; } _restored = YES; }
-        else if (kind == 1 && _restored) ghostty_terminal_vt_write(_terminal, payload, length);
+        else if (kind == 1 && _restored) {
+            ghostty_terminal_vt_write(_terminal, payload, length);
+            [self invalidateFind];
+        }
         else if (kind == 2 && length == 4 && _restored) {
             _columns = (payload[0] << 8) | payload[1]; _lines = (payload[2] << 8) | payload[3];
             ghostty_terminal_resize(_terminal, _columns, _lines, 0, 0);
-        } else if (kind == 3 && _restored) { _live = YES; [self showAction]; [self fitGrid]; }
+            [self invalidateFind];
+        } else if (kind == 3 && _restored) { _live = YES; [self invalidateFind]; [self showAction]; [self fitGrid]; }
         at += 5 + length;
     }
     _inbox.erase(_inbox.begin(), _inbox.begin() + at);
@@ -291,6 +356,7 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_render_state_get(_render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X, &x);
     ghostty_render_state_get(_render, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y, &y);
     _cursorVisible = visible && inViewport; _cursorX = x; _cursorY = y;
+    [self updateFindMask];
     self.needsDisplay = YES;
 }
 
@@ -340,6 +406,14 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
             if (same(row[c].bg, vt(_theme.background))) continue;
             [color(row[c].bg) setFill];
             NSRectFill(NSMakeRect(8 + c * _cellWidth, 6 + r * _cellHeight, _cellWidth * (row[c].wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 1), _cellHeight));
+        }
+        if (!_findMask.empty() && r < _findRows) {
+            for (int c = 0; c < _findColumns; ++c) {
+                const unsigned char match = _findMask[r * _findColumns + c];
+                if (!match) continue;
+                [[NSColor.systemYellowColor colorWithAlphaComponent:match == 2 ? 0.62 : 0.28] setFill];
+                NSRectFillUsingOperation(NSMakeRect(8 + c * _cellWidth, 6 + r * _cellHeight, _cellWidth, _cellHeight), NSCompositingOperationSourceOver);
+            }
         }
         // Plain ASCII in one style is one line of text; anything else is placed per cell.
         for (int c = 0; c < int(row.size());) {
@@ -409,14 +483,104 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
     [self refresh];
 }
+static GhosttyMods terminalMods(NSEventModifierFlags flags) {
+    GhosttyMods mods = 0;
+    if (flags & NSEventModifierFlagShift) mods |= GHOSTTY_MODS_SHIFT;
+    if (flags & NSEventModifierFlagControl) mods |= GHOSTTY_MODS_CTRL;
+    if (flags & NSEventModifierFlagOption) mods |= GHOSTTY_MODS_ALT;
+    return mods;
+}
+static GhosttyMouseButton mouseButton(NSInteger number) {
+    switch (number) {
+        case 0: return GHOSTTY_MOUSE_BUTTON_LEFT;
+        case 1: return GHOSTTY_MOUSE_BUTTON_RIGHT;
+        case 2: return GHOSTTY_MOUSE_BUTTON_MIDDLE;
+        case 3: return GHOSTTY_MOUSE_BUTTON_EIGHT;
+        case 4: return GHOSTTY_MOUSE_BUTTON_NINE;
+        default: return GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+    }
+}
+- (BOOL)mouseTracking {
+    bool tracking = false;
+    if (_live && _mouse && _mouseEvent)
+        ghostty_terminal_get(_terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, &tracking);
+    return tracking;
+}
+- (void)reportMouse:(GhosttyMouseAction)action button:(GhosttyMouseButton)button event:(NSEvent *)event {
+    if (!_live || !_mouse || !_mouseEvent || !_columns || !_lines) return;
+    ghostty_mouse_encoder_setopt_from_terminal(_mouse, _terminal);
+    auto geometry = sized<GhosttyMouseEncoderSize>();
+    const CGFloat scale = self.window.backingScaleFactor ?: 1;
+    geometry.screen_width = uint32_t(MAX(1, self.bounds.size.width * scale));
+    geometry.screen_height = uint32_t(MAX(1, self.bounds.size.height * scale));
+    geometry.cell_width = uint32_t(MAX(1, round(_cellWidth * scale)));
+    geometry.cell_height = uint32_t(MAX(1, round(_cellHeight * scale)));
+    geometry.padding_left = uint32_t(8 * scale);
+    geometry.padding_top = uint32_t(6 * scale);
+    geometry.padding_right = uint32_t(MAX(0, self.bounds.size.width * scale - geometry.padding_left - _columns * geometry.cell_width));
+    geometry.padding_bottom = uint32_t(MAX(0, self.bounds.size.height * scale - geometry.padding_top - _lines * geometry.cell_height));
+    ghostty_mouse_encoder_setopt(_mouse, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &geometry);
+    const bool pressed = _reportedButtons != 0, track = true;
+    ghostty_mouse_encoder_setopt(_mouse, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &pressed);
+    ghostty_mouse_encoder_setopt(_mouse, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL, &track);
+    ghostty_mouse_event_set_action(_mouseEvent, action);
+    if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN) ghostty_mouse_event_clear_button(_mouseEvent);
+    else ghostty_mouse_event_set_button(_mouseEvent, button);
+    ghostty_mouse_event_set_mods(_mouseEvent, terminalMods(event.modifierFlags));
+    const NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    // Map the painted cells to the encoder's integer geometry without cumulative rounding drift.
+    ghostty_mouse_event_set_position(_mouseEvent, GhosttyMousePosition{
+        float(geometry.padding_left + (point.x - 8) / _cellWidth * geometry.cell_width),
+        float(geometry.padding_top + (point.y - 6) / _cellHeight * geometry.cell_height)});
+    char bytes[128];
+    size_t written = 0;
+    if (ghostty_mouse_encoder_encode(_mouse, _mouseEvent, bytes, sizeof(bytes), &written) == GHOSTTY_SUCCESS && written)
+        [self send:16 bytes:reinterpret_cast<const uint8_t *>(bytes) length:written];
+}
+- (BOOL)mousePressToApp:(NSEvent *)event {
+    const GhosttyMouseButton button = mouseButton(event.buttonNumber);
+    if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN || _dragging ||
+        (!_reportedButtons && (![self mouseTracking] || (event.modifierFlags & NSEventModifierFlagShift)))) return NO;
+    _reportedButtons |= NSUInteger(1) << int(button);
+    [self.window makeFirstResponder:self];
+    [self returnToLive];
+    [self reportMouse:GHOSTTY_MOUSE_ACTION_PRESS button:button event:event];
+    [self refresh];
+    return YES;
+}
+- (BOOL)mouseContinueToApp:(NSEvent *)event release:(BOOL)release {
+    const GhosttyMouseButton button = mouseButton(event.buttonNumber);
+    const NSUInteger mask = NSUInteger(1) << int(button);
+    if (!(_reportedButtons & mask)) return NO;
+    if (release) _reportedButtons &= ~mask;
+    [self reportMouse:release ? GHOSTTY_MOUSE_ACTION_RELEASE : GHOSTTY_MOUSE_ACTION_MOTION button:button event:event];
+    return YES;
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_mouseArea) [self removeTrackingArea:_mouseArea];
+    _mouseArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect owner:self userInfo:nil];
+    [self addTrackingArea:_mouseArea];
+}
+- (void)mouseMoved:(NSEvent *)event {
+    if (!_dragging && !_reportedButtons && !(event.modifierFlags & NSEventModifierFlagShift) && [self mouseTracking])
+        [self reportMouse:GHOSTTY_MOUSE_ACTION_MOTION button:GHOSTTY_MOUSE_BUTTON_UNKNOWN event:event];
+}
 - (void)mouseDown:(NSEvent *)event {
+    if ([self mousePressToApp:event] || !_live) return;
     [self.window makeFirstResponder:self];
     ghostty_terminal_set(_terminal, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     _dragging = YES;
     [self gesture:_press at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp];
 }
-- (void)mouseDragged:(NSEvent *)event { if (_dragging) [self gesture:_drag at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; }
-- (void)mouseUp:(NSEvent *)event { if (_dragging) { [self gesture:_release at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; _dragging = NO; } }
+- (void)mouseDragged:(NSEvent *)event { if (![self mouseContinueToApp:event release:NO] && _dragging) [self gesture:_drag at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; }
+- (void)mouseUp:(NSEvent *)event { if (![self mouseContinueToApp:event release:YES] && _dragging) { [self gesture:_release at:[self convertPoint:event.locationInWindow fromView:nil] time:event.timestamp]; _dragging = NO; } }
+- (void)rightMouseDown:(NSEvent *)event { if (![self mousePressToApp:event]) [super rightMouseDown:event]; }
+- (void)rightMouseDragged:(NSEvent *)event { if (![self mouseContinueToApp:event release:NO]) [super rightMouseDragged:event]; }
+- (void)rightMouseUp:(NSEvent *)event { if (![self mouseContinueToApp:event release:YES]) [super rightMouseUp:event]; }
+- (void)otherMouseDown:(NSEvent *)event { if (![self mousePressToApp:event]) [super otherMouseDown:event]; }
+- (void)otherMouseDragged:(NSEvent *)event { if (![self mouseContinueToApp:event release:NO]) [super otherMouseDragged:event]; }
+- (void)otherMouseUp:(NSEvent *)event { if (![self mouseContinueToApp:event release:YES]) [super otherMouseUp:event]; }
 - (void)doubleClickColumn:(int)column row:(int)row {
     const NSPoint point = NSMakePoint(8 + (column + 0.5) * _cellWidth, 6 + (row + 0.5) * _cellHeight);
     for (int click = 0; click < 2; ++click) { [self gesture:_press at:point time:1000 + click * 0.05]; [self gesture:_release at:point time:1000 + click * 0.05]; }
@@ -459,9 +623,90 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     const int rows = int(_scrollRows);
     if (!rows) return;
     _scrollRows -= rows;
-    GhosttyTerminalScrollViewport scroll{}; scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA; scroll.value.delta = -rows;
+    if (!(event.modifierFlags & NSEventModifierFlagShift) && [self mouseTracking]) {
+        const CGFloat remainder = _scrollRows;
+        [self returnToLive];
+        _scrollRows = remainder;
+        const auto button = rows > 0 ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
+        for (int step = 0; step < MIN(abs(rows), 12); ++step) {
+            [self reportMouse:GHOSTTY_MOUSE_ACTION_PRESS button:button event:event];
+            [self reportMouse:GHOSTTY_MOUSE_ACTION_RELEASE button:button event:event];
+        }
+        [self refresh];
+        return;
+    }
+    [self scrollRows:-rows];
+}
+- (void)scrollRows:(int)rows {
+    GhosttyTerminalScrollViewport scroll{}; scroll.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA; scroll.value.delta = rows;
     ghostty_terminal_scroll_viewport(_terminal, scroll);
     [self refresh];
+}
+- (void)findText:(NSString *)text update:(void (^)(NSString *, BOOL))update {
+    _findText = [text copy];
+    _findUpdate = [update copy];
+    _findDirection = -1;
+    [self invalidateFind];
+    if (!text.length) _findUpdate(@"", NO);
+    else _findUpdate(@"Searching…", NO);
+}
+- (void)invalidateFind {
+    if (!_findUpdate) return;
+    _findDirty = YES;
+    _findComplete = NO;
+    _findMask.clear();
+    self.needsDisplay = YES;
+    [self scheduleFindAfter:60];
+}
+- (void)scheduleFindAfter:(int)milliseconds {
+    if (!_findText.length || !_findUpdate || _findPending) return;
+    _findPending = YES;
+    __weak TerminalView *weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, milliseconds * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        TerminalView *view = weak;
+        if (view) { view->_findPending = NO; [view stepFind]; }
+    });
+}
+- (void)stepFind {
+    if (!_findUpdate || !_findText.length) return;
+    if (!_live) { _findUpdate(@"Terminal unavailable", NO); return; }
+    if (_findDirty) {
+        _findDirty = NO;
+        if (!_find) _find = workbench_search_new();
+        NSData *query = [_findText dataUsingEncoding:NSUTF8StringEncoding];
+        if (query.length >= 256) { _findUpdate(@"Search text is too long", NO); return; }
+        if (!_find || !workbench_search_begin(_find, _terminal, _findText.UTF8String)) {
+            _findUpdate(@"Cannot search this terminal", NO); return;
+        }
+    }
+    if (workbench_search_step(_find, _terminal, 8192)) { [self scheduleFindAfter:1]; return; }
+    _findComplete = YES;
+    const int direction = _findDirection;
+    _findDirection = 0;
+    [self moveFindMatch:direction];
+}
+- (void)moveFindMatch:(int)direction {
+    if (!_findUpdate) return;
+    if (!_findComplete) { _findDirection = direction; return; }
+    if (direction) workbench_search_move(_find, _terminal, direction);
+    [self refresh];
+    int count, selected; bool limited, failed;
+    workbench_search_status(_find, &count, &selected, &limited, &failed);
+    NSString *status = failed ? @"Cannot search this terminal" : !count ? @"No matches" :
+        selected < 0 ? [NSString stringWithFormat:@"%d%@ matches", count, limited ? @"+" : @""] :
+        [NSString stringWithFormat:@"%d of %d%@", selected + 1, count, limited ? @"+" : @""];
+    _findUpdate(status, count > 0);
+}
+- (void)updateFindMask {
+    if (!_findComplete || !_find || _columns < 1 || _columns > 1000 || _lines < 1 || _lines > 1000) return;
+    _findMask.resize(size_t(_columns) * _lines);
+    if (!workbench_search_mask(_find, _terminal, _findMask.data(), _findMask.size(), &_findColumns, &_findRows))
+        _findMask.clear();
+}
+- (void)endFind {
+    _findText = nil; _findUpdate = nil; _findComplete = NO;
+    _findMask.clear();
+    self.needsDisplay = YES;
 }
 
 static GhosttyKey keyFor(NSEvent *event) {
@@ -497,11 +742,7 @@ static bool special(NSEvent *event) {
 
 // One key through libghostty-vt's encoder, with the text it produced (if any).
 - (void)encode:(NSEvent *)event text:(std::string)text {
-    const NSEventModifierFlags flags = event.modifierFlags;
-    GhosttyMods mods = 0;
-    if (flags & NSEventModifierFlagShift) mods |= GHOSTTY_MODS_SHIFT;
-    if (flags & NSEventModifierFlagControl) mods |= GHOSTTY_MODS_CTRL;
-    if (flags & NSEventModifierFlagOption) mods |= GHOSTTY_MODS_ALT;
+    const GhosttyMods mods = terminalMods(event.modifierFlags);
     const GhosttyKey key = keyFor(event);
     if (text.empty() && key == GHOSTTY_KEY_UNIDENTIFIED) return;
     ghostty_key_encoder_setopt_from_terminal(_encoder, _terminal);
@@ -558,6 +799,7 @@ static bool special(NSEvent *event) {
 
 // Closing the socket detaches. Only a runtime this view started is stopped.
 - (void)stop {
+    ++_connectionAttempt;
     if (_source) { dispatch_source_cancel(_source); _source = nil; }
     if (_fd >= 0) { close(_fd); _fd = -1; }
     if (!_task) return;
@@ -572,6 +814,9 @@ static bool special(NSEvent *event) {
 }
 
 - (void)dealloc {
+    workbench_search_free(_find);
+    ghostty_mouse_event_free(_mouseEvent);
+    ghostty_mouse_encoder_free(_mouse);
     ghostty_selection_gesture_event_free(_press); ghostty_selection_gesture_event_free(_drag); ghostty_selection_gesture_event_free(_release);
     ghostty_selection_gesture_free(_gesture, _terminal);
     ghostty_key_event_free(_event); ghostty_key_encoder_free(_encoder);

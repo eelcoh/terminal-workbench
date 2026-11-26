@@ -20,13 +20,14 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROTOCOL: i64 = 1;
 // One request or reply; the Qt client and Python tools use the same bound.
 pub(crate) const LIMIT: usize = 1024 * 1024;
-const METHODS: [&str; 20] = [
+const METHODS: [&str; 21] = [
     "catalog.read",
+    "catalog.watch",
     "health",
     "initialize",
     "service.retire",
@@ -118,6 +119,65 @@ fn object(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Map<String,
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
+}
+
+// The catalog is replaced atomically. Include the file identity and timestamps
+// so a watcher can detect a replacement without rereading the catalog.
+fn catalog_revision(path: &Path) -> Result<String> {
+    let meta = fs::metadata(path).map_err(os)?;
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}",
+        meta.dev(),
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    ))
+}
+
+struct CatalogWatch {
+    socket: UnixStream,
+    revision: String,
+    expires: Instant,
+}
+
+fn service_reply(reply: Result<Map<String, Value>>) -> Value {
+    let mut body = object([("protocol", json!(PROTOCOL))]);
+    match reply {
+        Ok(result) => {
+            body.insert("ok".into(), json!(true));
+            body.extend(result);
+        }
+        Err(error) => {
+            body.insert("ok".into(), json!(false));
+            body.insert(
+                "error".into(),
+                json!(error.chars().take(1000).collect::<String>()),
+            );
+        }
+    }
+    Value::Object(body)
+}
+
+fn notify_catalog(watches: &mut Vec<CatalogWatch>, catalog: &Path) {
+    if watches.is_empty() {
+        return;
+    }
+    let revision = catalog_revision(catalog);
+    let now = Instant::now();
+    watches.retain_mut(|watch| {
+        let reply = match &revision {
+            Ok(revision) if *revision != watch.revision || now >= watch.expires => {
+                Ok(object([("changed", json!(*revision != watch.revision))]))
+            }
+            Ok(_) => return true,
+            Err(error) => Err(error.clone()),
+        };
+        // A quiet or vanished subscriber must never stall session mutations.
+        let _ = transmit(&mut watch.socket, &service_reply(reply));
+        false
+    });
 }
 
 fn pid() -> u32 {
@@ -318,10 +378,14 @@ impl Authority {
                 // Read committed metadata only: no journal reconciliation, seeding,
                 // terminal probing, recovery, ownership changes or catalog rewrite.
                 let _lock = catalog::locked(&self.directory)?;
-                if !self.directory.join("workspaces.json").exists() {
+                let path = self.directory.join("workspaces.json");
+                if !path.exists() {
                     return fail("Saved workspace catalog is unavailable");
                 }
-                return Ok(object([("data", catalog::load(&self.directory)?)]));
+                return Ok(object([
+                    ("data", catalog::load(&self.directory)?),
+                    ("revision", json!(catalog_revision(&path)?)),
+                ]));
             }
             "terminal.status" | "terminal.lifecycle" => {
                 // Read one runtime fact without attachment or capability enumeration.
@@ -547,8 +611,11 @@ pub fn serve(
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
     };
     let result = (|| -> std::result::Result<(), String> {
+        let catalog = directory.join("workspaces.json");
+        let mut watches = Vec::new();
         while authority.running && RUNNING.load(Ordering::SeqCst) && directory.exists() {
             authority.reap();
+            notify_catalog(&mut watches, &catalog);
             let Some(active) = listener.as_ref() else {
                 break;
             };
@@ -562,25 +629,36 @@ pub fn serve(
             };
             let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-            let reply = receive(&mut connection).and_then(|message| authority.dispatch(&message));
-            let mut body = object([("protocol", json!(PROTOCOL))]);
-            match reply {
-                Ok(result) => {
-                    if !authority.running {
-                        retire(&mut listener);
+            let request = receive(&mut connection);
+            let reply = match request {
+                Ok(message)
+                    if message["protocol"].as_i64() == Some(PROTOCOL)
+                        && message["method"] == "catalog.watch" =>
+                {
+                    match message["revision"].as_str() {
+                        Some(revision) if !revision.is_empty() && revision.len() <= 128 => {
+                            if watches.len() >= 32 {
+                                fail("Too many catalog watches")
+                            } else if let Err(error) = connection.set_nonblocking(true) {
+                                Err(os(error))
+                            } else {
+                                watches.push(CatalogWatch {
+                                    socket: connection,
+                                    revision: revision.to_owned(),
+                                    expires: Instant::now() + Duration::from_secs(12),
+                                });
+                                continue;
+                            }
+                        }
+                        _ => fail("Invalid catalog revision"),
                     }
-                    body.insert("ok".into(), json!(true));
-                    body.extend(result);
                 }
-                Err(error) => {
-                    body.insert("ok".into(), json!(false));
-                    body.insert(
-                        "error".into(),
-                        json!(error.chars().take(1000).collect::<String>()),
-                    );
-                }
+                other => other.and_then(|message| authority.dispatch(&message)),
+            };
+            if !authority.running {
+                retire(&mut listener);
             }
-            let _ = transmit(&mut connection, &Value::Object(body));
+            let _ = transmit(&mut connection, &service_reply(reply));
         }
         Ok(())
     })();

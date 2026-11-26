@@ -10,13 +10,14 @@ if(NOT EXISTS "${VT_ROOT}/lib/libghostty-vt.a")
     message(FATAL_ERROR "libghostty-vt is missing in ${VT_ROOT}; run `just runtime-build` first")
 endif()
 
-add_executable(band-mac
-    main.mm AppDelegate.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm
-    Settings.c)
-target_include_directories(band-mac PRIVATE "${VT_ROOT}/include")
+set(APPKIT_SOURCES main.mm AppDelegate.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm
+    SSHSession.mm SSHWorkspaceStore.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm)
+add_executable(band-mac ${APPKIT_SOURCES}
+    Settings.c ../../../clients/shared/search_bridge.c)
+target_include_directories(band-mac PRIVATE "${VT_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../../../clients/shared")
 # The bundled terminal fonts, from the checkout until the app is packaged.
 target_compile_definitions(band-mac PRIVATE BAND_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../fonts")
-set_source_files_properties(main.mm AppDelegate.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm
+set_source_files_properties(${APPKIT_SOURCES}
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_compile_options(band-mac PRIVATE -Wall -Wno-unused-function)
 target_link_libraries(band-mac PRIVATE "${VT_ROOT}/lib/libghostty-vt.a"

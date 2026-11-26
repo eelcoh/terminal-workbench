@@ -1,5 +1,5 @@
 // The owner's settings for the Mac client, read through the same C headers
-// the Qt client uses (spikes/qt-input/core): config.conf's terminal theme and
+// the Qt client uses (clients/shared): config.conf's terminal theme and
 // font, and Ghostty-format theme text. Plain C so both sides can include it.
 #pragma once
 #include <stdbool.h>

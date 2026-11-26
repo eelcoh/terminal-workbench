@@ -57,12 +57,19 @@
 - (void)setWorkspaces:(NSArray<Workspace *> *)next {
     Workspace *shown = _current >= 0 ? _workspaces[_current] : nil;
     const NSInteger focused = self.focusedIndex;
+    const NSPoint scrollOrigin = _scroll.contentView.bounds.origin;
     NSMutableDictionary<NSValue *, PaneCard *> *cards = [NSMutableDictionary new];
     for (PaneCard *card in self.allCards) cards[[NSValue valueWithNonretainedObject:card.pane]] = card;
     // A workspace that has been shown keeps a card per pane, in the catalog's
     // order; a pane that moved in from elsewhere brings its card along.
     for (Workspace *workspace in next) {
-        if (!workspace.cards && workspace != shown) continue;
+        if (!workspace.cards && workspace != shown) {
+            BOOL hasMovedCard = NO;
+            for (Pane *pane in workspace.panes) {
+                if (cards[[NSValue valueWithNonretainedObject:pane]]) { hasMovedCard = YES; break; }
+            }
+            if (!hasMovedCard) continue;
+        }
         NSMutableArray<PaneCard *> *kept = [NSMutableArray new];
         for (Pane *pane in workspace.panes) {
             NSValue *key = [NSValue valueWithNonretainedObject:pane];
@@ -81,6 +88,11 @@
     if (!next.count) { if (self.changed) self.changed(); return; }
     [self showWorkspace:index == NSNotFound ? 0 : index];
     if (!self.focusedCard) [self focusPane:MAX(0, MIN(focused, NSInteger(self.cards.count) - 1))];
+    if (index != NSNotFound) {
+        [_scroll.contentView scrollToPoint:[_scroll.contentView constrainBoundsRect:
+            (NSRect){scrollOrigin, _scroll.contentView.bounds.size}].origin];
+        [_scroll reflectScrolledClipView:_scroll.contentView];
+    }
 }
 // Other workspaces' cards leave the strip but keep their attachment.
 - (void)showWorkspace:(NSInteger)index {

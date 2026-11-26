@@ -23,7 +23,7 @@ After a one-day AppKit trial ([design step](design.md)) the owner decided:
 the macOS client becomes native AppKit, written in Objective-C++
 (`native/macos/client`); Linux keeps the Qt client. The runtime, the session
 service, libghostty-vt and the toolkit-free C headers in
-`spikes/qt-input/core` (config, themes, shortcuts, commands, search) stay
+`clients/shared` (config, themes, shortcuts, commands, search) stay
 shared, so `config.conf`, themes and keys mean the same on both. What is
 built twice is what one sees and touches. Until the native client covers
 daily use, the installed Band on the Mac remains the Qt client, and the Qt
@@ -62,12 +62,13 @@ Steps, in order:
    the new catalog, is what the window then shows; closing asks first. A
    stopped pane offers Start New Shell, a pane another window has offers
    Move Here (the runtime's takeover, only on that click). The window reads
-   the catalog again when it comes to the front. A second self-test drives
-   all of it against a service on a temporary state folder. *Open:* moving
-   and reordering panes, renaming, changing a workspace's folder, starting
-   all stopped shells at once, the client starting the service itself (it
-   needs Band to have run), and Band's own shortcuts (the menu has the
-   Mac's usual keys for now).
+   the catalog again when it comes to the front. AppKit can now start the
+   local service and open an empty catalog. It can rename panes and
+   workspaces and move a pane to the end of a workspace while preserving
+   attachment. A self-test uses a temporary service to exercise pane
+   management. AppKit can change the workspace folder for future shells
+   locally and over SSH. *Open:* direct reordering and starting all stopped
+   shells at once.
 5. [ ] By order of use: shortcuts and Commands, search, mouse reporting,
    apps, hosts, Overview, settings, the welcome.
    *Done (2026-11-15):* Band's command list and the owner's keys reach the
@@ -77,12 +78,13 @@ Steps, in order:
    and keys). It runs: new terminal and workspace, previous and next
    terminal and workspace, start a new shell, stop a terminal, a workspace
    or all, copy, paste, the five width commands, the three text-size
-   commands and the next or previous agent needing input. *Open:* the other
-   twelve commands (Overview, Appearance, renaming, the workspace folder,
-   forwarding a key, the shortcut, help and text settings, search, apps,
-   hosts); the shortcut override file the Qt client's settings write; pane
-   widths and text size are not saved; search, mouse reporting, apps,
-   hosts, Overview, settings and the welcome.
+   commands and the next or previous agent needing input. AppKit also
+   supports literal scrollback search, a searchable overview of the active
+   session, and mouse reporting with Shift reserved for local selection and
+   scrollback.
+   *Open:* Appearance, key forwarding,
+   shortcut settings and help, text settings, apps, host configuration,
+   restoring pane widths and text size, and the welcome.
 6. [ ] A `Band.app` without Qt, CI for it, accessibility of terminal
    content, and then the switch on the Mac.
 
@@ -255,11 +257,15 @@ designer's eye, planned as a design step in v0.4.
   headers, sidebar pane rows and workspace rows ([terminal
   context](terminal-context.md)). Since 2026-11-08 panes of one worktree share
   the result, and an index change or a finished command checks early.
-- A remote runtime (the daemon on the remote machine, the client local) is
-  evaluated after plain SSH panes. With it, a host would hold its own
-  workspaces, and the host level in the sidebar is reconsidered then (owner,
-  2026-11-07; [SSH hosts](hosts.md)). Evaluation note with transport, security
-  and questions: [remote runtime](remote-runtime.md).
+- AppKit opens Linux sessions in host-labelled windows and manages their
+  OpenSSH forwards. It follows catalog change notifications and automatically
+  reattaches after a dropped connection. The acceptance test covers both
+  edits from the Linux side and recovery of the same live shell. Older
+  services use polling. A host level in the sidebar and remote support
+  in the Qt client remain open. [Remote runtime](remote-runtime.md)
+- For hosts where sshd cannot reach the state directory, AppKit can also
+  start a native `band-session ssh-relay` command over SSH. The probe has
+  been tested against the running Band service on syros. [Relay setup](remote-runtime.md#managed-appkit-session)
 
 ## v0.4: a design step
 

@@ -1,6 +1,6 @@
 /* The bridge to the shared, toolkit-free settings code; see Settings.h. */
 #include "Settings.h"
-#include "../../../spikes/qt-input/core/portable_config.h"
+#include "portable_config.h"
 
 static BandRgb rgb(ThemeRgb color) { return (BandRgb){color.r, color.g, color.b}; }
 static void convert(const Theme *theme, BandTheme *result)

@@ -2,6 +2,7 @@
 #import "Settings.h"
 
 @class TerminalView;
+extern NSNotificationName const BandTerminalAttachmentChanged;
 @protocol TerminalOwner
 - (void)terminalTookFocus:(TerminalView *)terminal;
 // The user asked for a new shell in a terminal whose runtime has stopped.
@@ -15,10 +16,14 @@
 // The terminal's colors: its workspace's theme. Changing it repaints.
 @property(nonatomic) BandTheme theme;
 // socket nil: start a disposable runtime of its own, stopped by -stop.
-- (instancetype)initWithSocket:(NSString *)socket;
+- (instancetype)initWithSocket:(NSString *)socket forwarded:(BOOL)forwarded;
 - (void)stop;
 // The terminal text size changed (the zoom, in Common.h): new metrics, a new grid.
 - (void)fontChanged;
+- (void)scrollRows:(int)rows;
+- (void)findText:(NSString *)text update:(void (^)(NSString *status, BOOL hasMatches))update;
+- (void)moveFindMatch:(int)direction;
+- (void)endFind;
 @property(readonly) int columns;
 // Attach again: after a new shell was started, or with `takeover` to move a
 // terminal here from the window that has it (the user's Move Here).
@@ -26,6 +31,7 @@
 // Why there is no terminal to show (stopped, open in another window,
 // connecting), or nil while it is live.
 @property(readonly) NSString *status;
+- (void)markRemoteStopped;
 // For the self-test: a double click on a cell, and copy and paste through
 // a pasteboard of the caller's choice.
 - (void)doubleClickColumn:(int)column row:(int)row;

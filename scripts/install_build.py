@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install a Band build for this platform.
 
-macOS: Band.app into ~/Applications. Linux: the archive into ~/.local/opt.
+macOS: Band.app or Band Preview.app into ~/Applications. Linux: the archive into ~/.local/opt.
 Installs a local `just package` archive, an artifact zip downloaded in a
 browser (its quarantine flag is cleared, so Gatekeeper does not stop the ad-hoc
 signed app), or by default the newest green CI build, fetched with `gh`. Development tooling; runs on the system Python 3.9 on macOS.
@@ -46,9 +46,11 @@ def unpack_artifact(path, download):
         for item in path.iterdir():
             if item.is_file():
                 shutil.copy2(item, download)
-    elif zipfile.is_zipfile(path) and not any(
-            name.startswith('Band.app/') for name in zipfile.ZipFile(path).namelist()):
+    elif zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as artifact:
+            if any(name.startswith(('Band.app/', 'Band Preview.app/')) for name in artifact.namelist()):
+                shutil.copy2(path, download)
+                return
             for name in artifact.namelist():
                 if '/' in name or name.startswith('.'):
                     sys.exit(f'unexpected path in artifact: {name}')
@@ -68,19 +70,26 @@ def install_macos(download, dest):
     archives = sorted(download.glob('Band-*-macos-*.zip'))
     if len(archives) != 1:
         sys.exit(f'expected one Band zip in the artifact, found {len(archives)}')
+    name = 'Band Preview.app' if archives[0].name.startswith('Band-Preview-') else 'Band.app'
     dest.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix='.band-install-', dir=dest))
     try:
         # ditto keeps the bundle's symlinks, modes and signature intact.
         subprocess.run(('ditto', '-x', '-k', str(archives[0]), str(staging)), check=True)
-        app, target = staging / 'Band.app', dest / 'Band.app'
+        app, target = staging / name, dest / name
         if not app.is_dir():
-            sys.exit('the artifact holds no Band.app')
+            sys.exit(f'the artifact holds no {name}')
         if running_from(target):
             print(f'note: Band from {target} is running; its shells keep running.')
+        backup = staging / 'Previous.app'
         if target.exists():
-            shutil.rmtree(target)
-        app.rename(target)
+            target.rename(backup)
+        try:
+            app.rename(target)
+        except OSError:
+            if backup.exists():
+                backup.rename(target)
+            raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     subprocess.run(('xattr', '-dr', 'com.apple.quarantine', str(target)), check=True)
@@ -119,13 +128,31 @@ def main():
                         help='downloaded artifact zip or release archive (default: fetch with gh)')
     parser.add_argument('--branch', default='main')
     parser.add_argument('--dest', type=Path, help='install folder (default per platform)')
+    parser.add_argument('--build', action='store_true', help='build the local checkout before installing')
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument('--appkit', action='store_true', help='build the native macOS preview')
+    variant.add_argument('--qt', action='store_true', help='build the Qt application')
     args = parser.parse_args()
     system = platform.system()
     if system not in TARGETS:
         sys.exit(f'no CI build for {system}')
+    if args.appkit and system != 'Darwin':
+        parser.error('--appkit requires macOS')
+    if (args.appkit or args.qt) and not args.build:
+        parser.error('--appkit and --qt select which local build to install')
+    if args.build and args.artifact:
+        parser.error('choose a local build or an existing artifact')
     workflow, artifact, dest = TARGETS[system]
     with tempfile.TemporaryDirectory() as tmp:
-        if args.artifact:
+        if args.build:
+            from package import release_archive
+            appkit = system == 'Darwin' and not args.qt
+            command = [sys.executable, str(ROOT / 'scripts/package.py')]
+            if appkit:
+                command.append('--appkit')
+            subprocess.run(command, check=True)
+            unpack_artifact(release_archive(appkit=appkit), tmp)
+        elif args.artifact:
             unpack_artifact(args.artifact.expanduser(), tmp)
         else:
             run = latest_run(workflow, args.branch)

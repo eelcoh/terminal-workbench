@@ -265,6 +265,30 @@ while True:
         capture('welcome-keys.png')
         key('Return');wait_until(lambda:not data()['welcome_open'] and (root/'qt'/'welcomed').exists())
         wait_until(lambda:data()['panes'][0]['focus'])
+        if os.environ.get('BAND_TEST_WORKSPACE_TAKEOVER_ONLY') == '1':
+            selected_space = data()['workspace']
+            targets = [i for i, pane in enumerate(data()['panes']) if pane['workspace'] == selected_space][:2]
+            assert len(targets) == 2
+            before_input = [received(i) for i in range(6)]
+            peers = [snapshot_attach(sockets[i], takeover=True) for i in targets]
+            try:
+                for peer in peers: collect(peer)
+                wait_until(lambda:all(data()['panes'][i]['attachment'] == 'elsewhere' for i in targets))
+                click(*settled_point(lambda d:d['application_menu_button']))
+                wait_until(lambda:data()['application_menu_open'])
+                click(*settled_point(lambda d:d['takeover_workspace_item']))
+                wait_until(lambda:data()['terminal_action_open'] and data()['terminal_action_kind'] == 'workspace-move')
+                click(*settled_point(lambda d:d['confirm_terminal_action']))
+                wait_until(lambda:all(p['ready'] for p in data()['panes']))
+                for peer in peers: revoked(peer)
+                assert [(root/str(i)/'pid').read_text() for i in range(6)] == pids
+                wait_until(lambda:data()['panes'][targets[0]]['focus'])
+                typed('qt-owner');wait_until(lambda:received(targets[0]) == before_input[targets[0]] + b'qt-owner')
+                assert all(received(i) == before_input[i] for i in range(6) if i != targets[0])
+                print('PASS: Qt took both panes back in one action with stable PIDs and isolated input')
+            finally:
+                for peer in peers: peer.close()
+            sys.exit(0)
         assert not data()['shortcut_error'] and data()['shortcut_sequences']['commands']=='F10' and data()['shortcut_labels']['help']=='F9'
         raw_key('super+alt+p');wait_until(lambda:len(received(0))>0);time.sleep(.1)
         assert not data()['commands_open'],'old managed Commands binding still intercepted'
