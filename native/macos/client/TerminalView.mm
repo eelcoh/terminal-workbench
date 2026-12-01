@@ -196,6 +196,16 @@ static void reply(GhosttyTerminal, void *userdata, const uint8_t *bytes, size_t 
     self.needsDisplay = YES;
 }
 - (NSString *)status { return _live ? nil : _status; }
+- (BandInputOwnership)inputOwnership {
+    if (_live) return BandInputHere;
+    if ([_status isEqualToString:@"Open in another window"]) return BandInputElsewhere;
+    if ([_status isEqualToString:@"Connecting…"]) return BandInputConnecting;
+    if ([_status isEqualToString:@"Stopped"]) return BandInputStopped;
+    return BandInputUnknown;
+}
+- (void)recheckForwardedAttachment {
+    if (self.inputOwnership == BandInputElsewhere || [self.status isEqualToString:@"Connection unavailable"]) [self attach:NO];
+}
 - (void)markRemoteStopped {
     if (!_forwarded || ![self.status isEqualToString:@"Connection unavailable"]) return;
     _status = @"Stopped";

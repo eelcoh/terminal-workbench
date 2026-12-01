@@ -11,7 +11,7 @@ if(NOT EXISTS "${VT_ROOT}/lib/libghostty-vt.a")
 endif()
 
 set(APPKIT_SOURCES main.mm AppDelegate.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm
-    SSHSession.mm SSHWorkspaceStore.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm)
+    HostPanes.mm SSHSession.mm SSHWorkspaceStore.mm ViewState.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm)
 add_executable(band-mac ${APPKIT_SOURCES}
     Settings.c ../../../clients/shared/search_bridge.c)
 target_include_directories(band-mac PRIVATE "${VT_ROOT}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../../../clients/shared")

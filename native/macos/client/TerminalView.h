@@ -3,6 +3,13 @@
 
 @class TerminalView;
 extern NSNotificationName const BandTerminalAttachmentChanged;
+typedef NS_ENUM(NSInteger, BandInputOwnership) {
+    BandInputUnknown,
+    BandInputConnecting,
+    BandInputHere,
+    BandInputElsewhere,
+    BandInputStopped,
+};
 @protocol TerminalOwner
 - (void)terminalTookFocus:(TerminalView *)terminal;
 // The user asked for a new shell in a terminal whose runtime has stopped.
@@ -31,6 +38,8 @@ extern NSNotificationName const BandTerminalAttachmentChanged;
 // Why there is no terminal to show (stopped, open in another window,
 // connecting), or nil while it is live.
 @property(readonly) NSString *status;
+@property(readonly) BandInputOwnership inputOwnership;
+- (void)recheckForwardedAttachment;
 - (void)markRemoteStopped;
 // For the self-test: a double click on a cell, and copy and paste through
 // a pasteboard of the caller's choice.

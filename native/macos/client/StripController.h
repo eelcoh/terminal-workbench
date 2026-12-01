@@ -8,6 +8,7 @@
 // the cards of panes that remain, drops those of panes that left, and stays
 // on the workspace that was shown.
 @property(nonatomic) NSArray<Workspace *> *workspaces;
+- (void)setWorkspaces:(NSArray<Workspace *> *)workspaces showing:(Workspace *)preferred;
 @property(readonly) NSInteger current;
 @property(copy) void (^changed)(void);
 // The user asked for a new shell in a stopped pane.

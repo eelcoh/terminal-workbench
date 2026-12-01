@@ -110,6 +110,7 @@ int main(int argc, const char *argv[]) {
                     stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
                 [where waitUntilExit];
                 char error[512] = "";
+                delegate.configPath = path;
                 if (path.length && !band_settings_load(path.fileSystemRepresentation, &BandCurrentSettings, error, sizeof(error)))
                     fprintf(stderr, "config.conf is not used: %s\n", error);
             }

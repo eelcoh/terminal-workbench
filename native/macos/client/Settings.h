@@ -46,6 +46,11 @@ int band_command_index(const char *id);
 // A theme in Ghostty's color-file format, over Band's preset for what it leaves out.
 bool band_theme_parse(const char *text, BandTheme *theme);
 
+typedef void (*BandHostVisitor)(void *context, const char *identity, const char *name, const char *destination, const char *directory);
+void band_visit_configured_hosts(const char *path, BandHostVisitor visit, void *context);
+bool band_host_id_valid(const char *identity);
+bool band_ssh_destination_valid(const char *destination);
+
 #ifdef __cplusplus
 }
 #endif

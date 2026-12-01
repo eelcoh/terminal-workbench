@@ -19,6 +19,7 @@
     self.view = scroll;
     // A changed fact redraws the list; a burst of them (a shell starting) once.
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(factsChanged) name:PaneFactsChanged object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(factsChanged) name:BandTerminalAttachmentChanged object:nil];
 }
 - (void)factsChanged {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(reload) object:nil];
@@ -43,6 +44,87 @@
     _reloading = NO;
 }
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table { return _rowKeys.size(); }
+static NSString *workspaceInputLabel(Workspace *workspace) {
+    if (workspace.sshState == WorkspaceSSHDisconnected) return @"Offline";
+    if (workspace.sshState == WorkspaceSSHConnecting) return @"Connecting…";
+    if (!workspace.panes.count) return nil;
+    if (!workspace.cards) return @"Not checked";
+    NSUInteger here = 0, elsewhere = 0, stopped = 0, connecting = 0;
+    for (PaneCard *card in workspace.cards) {
+        switch (card.terminal.inputOwnership) {
+            case BandInputHere: ++here; break;
+            case BandInputElsewhere: ++elsewhere; break;
+            case BandInputStopped: ++stopped; break;
+            case BandInputConnecting: ++connecting; break;
+            case BandInputUnknown: break;
+        }
+    }
+    if (here && elsewhere) return @"Split";
+    if (here + elsewhere + stopped < workspace.panes.count) return connecting ? @"Checking…" : @"Unknown";
+    if (here) return @"Here";
+    if (elsewhere) return @"Elsewhere";
+    return @"Stopped";
+}
+- (void)configureWorkspaceCell:(NSTableCellView *)cell workspace:(Workspace *)workspace {
+    NSTextField *title = cell.textField;
+    title.stringValue = workspace.name;
+    title.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightSemibold];
+    if (!workspace.hostLabel.length) {
+        cell.toolTip = workspace.name;
+        [NSLayoutConstraint activateConstraints:@[
+            [title.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2],
+            [title.trailingAnchor constraintLessThanOrEqualToAnchor:cell.trailingAnchor constant:-4],
+            [title.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
+        return;
+    }
+
+    NSString *location = [@"SSH · " stringByAppendingString:workspace.hostLabel];
+    NSString *inputStatus = workspaceInputLabel(workspace);
+    cell.toolTip = [NSString stringWithFormat:@"%@ (%@)", workspace.name, location];
+    if (inputStatus) cell.toolTip = [cell.toolTip stringByAppendingFormat:@" · Input: %@", inputStatus];
+
+    NSImageView *server = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"server.rack" accessibilityDescription:@"SSH workspace"]];
+    server.identifier = @"workspace-ssh-icon";
+    server.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightRegular];
+    server.contentTintColor = NSColor.secondaryLabelColor;
+    server.translatesAutoresizingMaskIntoConstraints = NO;
+    [cell addSubview:server];
+
+    NSTextField *host = [NSTextField labelWithString:location];
+    host.translatesAutoresizingMaskIntoConstraints = NO;
+    host.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
+    host.textColor = NSColor.secondaryLabelColor;
+    host.lineBreakMode = NSLineBreakByTruncatingTail;
+    [host setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh + 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [cell addSubview:host];
+    [NSLayoutConstraint activateConstraints:@[
+        [title.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2],
+        [title.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+        [server.leadingAnchor constraintEqualToAnchor:title.trailingAnchor constant:5],
+        [server.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor],
+        [server.widthAnchor constraintEqualToConstant:14],
+        [server.heightAnchor constraintEqualToConstant:14],
+        [host.leadingAnchor constraintEqualToAnchor:server.trailingAnchor constant:4],
+        [host.firstBaselineAnchor constraintEqualToAnchor:title.firstBaselineAnchor]]];
+
+    NSLayoutXAxisAnchor *end = cell.trailingAnchor;
+    if (inputStatus) {
+        NSTextField *input = [NSTextField labelWithString:inputStatus];
+        input.identifier = @"workspace-input-status";
+        input.accessibilityLabel = [@"Input: " stringByAppendingString:inputStatus];
+        input.translatesAutoresizingMaskIntoConstraints = NO;
+        input.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+        input.textColor = NSColor.secondaryLabelColor;
+        input.lineBreakMode = NSLineBreakByTruncatingTail;
+        [input setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
+        [cell addSubview:input];
+        [NSLayoutConstraint activateConstraints:@[
+            [input.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-4],
+            [input.firstBaselineAnchor constraintEqualToAnchor:host.firstBaselineAnchor]]];
+        end = input.leadingAnchor;
+    }
+    [host.trailingAnchor constraintLessThanOrEqualToAnchor:end constant:-6].active = YES;
+}
 // A pane's row, as in the Qt client's sidebar: kind, program, changes, then
 // the repository or outside one the folder, fainter. An agent's icon carries
 // its state: needs input, ready, or working.
@@ -54,29 +136,7 @@
     label.translatesAutoresizingMaskIntoConstraints = NO; label.lineBreakMode = NSLineBreakByTruncatingTail;
     [cell addSubview:label]; cell.textField = label;
     if (key.second < 0) {
-        label.stringValue = workspace.name;
-        label.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightSemibold];
-        NSString *location = workspace.hostLabel.length ? [@"SSH · " stringByAppendingString:workspace.hostLabel] : nil;
-        cell.toolTip = location ? [NSString stringWithFormat:@"%@ (%@)", workspace.name, location] : workspace.name;
-        NSLayoutXAxisAnchor *end = cell.trailingAnchor;
-        if (location) {
-            NSTextField *host = [NSTextField labelWithString:location];
-            host.translatesAutoresizingMaskIntoConstraints = NO;
-            host.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightMedium];
-            host.textColor = NSColor.secondaryLabelColor;
-            host.lineBreakMode = NSLineBreakByTruncatingTail;
-            [host setContentCompressionResistancePriority:NSLayoutPriorityDefaultHigh + 1 forOrientation:NSLayoutConstraintOrientationHorizontal];
-            [cell addSubview:host];
-            [NSLayoutConstraint activateConstraints:@[
-                [host.trailingAnchor constraintEqualToAnchor:cell.trailingAnchor constant:-4],
-                [host.widthAnchor constraintLessThanOrEqualToAnchor:cell.widthAnchor multiplier:0.45],
-                [host.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
-            end = host.leadingAnchor;
-        }
-        [NSLayoutConstraint activateConstraints:@[
-            [label.leadingAnchor constraintEqualToAnchor:cell.leadingAnchor constant:2],
-            [label.trailingAnchor constraintLessThanOrEqualToAnchor:end constant:-4],
-            [label.centerYAnchor constraintEqualToAnchor:cell.centerYAnchor]]];
+        [self configureWorkspaceCell:cell workspace:workspace];
         return cell;
     }
     Pane *pane = workspace.panes[key.second];

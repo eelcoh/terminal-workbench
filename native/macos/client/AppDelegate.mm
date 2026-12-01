@@ -5,6 +5,8 @@
 #import "SessionService.h"
 #import "SSHSession.h"
 #import "SSHWorkspaceStore.h"
+#import "ViewState.h"
+#import "HostPanes.h"
 #import "Commands.h"
 #import "Common.h"
 #include <unistd.h>
@@ -58,16 +60,23 @@
     BOOL _restoredSSHWorkspaces;
     BOOL _testingSSHWorkspace;
     BOOL _testingSSHRestore;
+    BOOL _testingViewRestore;
+    BOOL _testingHostPane;
+    NSString *_viewStateDirectory;
+    NSDictionary *_lastViewState;
+    NSMutableDictionary *_paneWidths;
+    NSString *_pendingWorkspaceKey, *_pendingPaneID;
+    BOOL _rebuildingWorkspaces, _viewStateDirty;
 }
 // The commands this client runs, by the ID both clients and config.conf use.
-// The rest of Band's list (Appearance, apps,
-// hosts, the settings windows) is not in the Mac client yet and is not offered.
+// The rest of Band's list (Appearance, apps and the settings windows)
+// is not in the Mac client yet and is not offered.
 static NSArray<NSString *> *implementedCommands() {
     return @[@"commands", @"overview", @"terminal.new", @"terminal.rename", @"workspace.new", @"workspace.rename", @"workspace.folder",
         @"terminal.previous", @"terminal.next", @"workspace.previous", @"workspace.next",
         @"terminal.recover", @"terminal.stop", @"workspace.stop", @"session.stop", @"copy", @"paste", @"terminal.search",
         @"terminal.width.cycle", @"terminal.width.full", @"terminal.width.third", @"terminal.width.half", @"terminal.width.two-thirds",
-        @"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset", @"agent.input.next", @"agent.input.previous"];
+        @"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset", @"agent.input.next", @"agent.input.previous", @"host.new"];
 }
 static BandChord chordFor(NSString *command) {
     const int index = band_command_index(command.UTF8String);
@@ -109,6 +118,7 @@ static BandChord chordFor(NSString *command) {
     recent.submenu = _recentSSHMenu;
     [file addItem:NSMenuItem.separatorItem];
     [self item:@"terminal.new" in:file]; [self item:@"workspace.new" in:file];
+    [self item:@"host.new" in:file];
     [file addItem:NSMenuItem.separatorItem];
     // Closing is not one of Band's commands yet; Command+W unless the owner bound it.
     BOOL taken = NO;
@@ -143,6 +153,7 @@ static BandChord chordFor(NSString *command) {
     SSHWorkspaceConnection *connection = [self connectionForWorkspace:self.currentWorkspace];
     const BOOL saved = self.state && (connection ? connection.connected : _catalogAvailable);
     if ([command isEqualToString:@"terminal.new"]) return _strip.current >= 0 && (!self.state || saved);
+    if ([command isEqualToString:@"host.new"]) return saved && _strip.current >= 0;
     if ([command isEqualToString:@"terminal.rename"]) return saved && card;
     if ([command isEqualToString:@"workspace.rename"] || [command isEqualToString:@"workspace.folder"]) return saved && _strip.current >= 0;
     if ([command isEqualToString:@"workspace.new"]) return _catalogAvailable && !self.chooseRemoteWorkspace;
@@ -160,6 +171,7 @@ static BandChord chordFor(NSString *command) {
     if ([command isEqualToString:@"commands"]) [self openCommands];
     else if ([command isEqualToString:@"overview"]) [self openOverview];
     else if ([command isEqualToString:@"terminal.new"]) [self newPane:nil];
+    else if ([command isEqualToString:@"host.new"]) [self newHostPane];
     else if ([command isEqualToString:@"workspace.new"]) [self newWorkspace:nil];
     else if ([command isEqualToString:@"terminal.rename"]) [self rename:@"terminal.rename" identity:card.pane.identity title:card.pane.savedName inWorkspace:workspace];
     else if ([command isEqualToString:@"terminal.search"]) [self findInTerminal:card.terminal];
@@ -196,6 +208,9 @@ static BandChord chordFor(NSString *command) {
             if ([command hasSuffix:@"cycle"]) pane.width = share > 0.6 ? 1.0 / 3 : share > 0.4 ? 2.0 / 3 : 0.5;
             else pane.width = [command hasSuffix:@"two-thirds"] ? 2.0 / 3 : [command hasSuffix:@"third"] ? 1.0 / 3 : 0.5;
         }
+        NSString *key = [self viewKeyForID:pane.identity workspace:workspace];
+        if (key) _paneWidths[key] = @[@(pane.width), @(pane.full)];
+        [self scheduleViewStateSave];
         [_strip arrange];
         [_strip focusPane:_strip.focusedIndex];
     }
@@ -205,6 +220,7 @@ static BandChord chordFor(NSString *command) {
         if ([command hasSuffix:@"reset"]) BandFontZoom = 0;
         else BandFontZoom = MAX(10, MIN(32, base + BandFontZoom + ([command hasSuffix:@"increase"] ? 1 : -1))) - base;
         for (PaneCard *each in _strip.allCards) [each.terminal fontChanged];
+        [self scheduleViewStateSave];
     }
     else if ([command hasPrefix:@"agent.input"]) {
         // The next pane, in the catalog's order from the focused one, whose agent's last report needs input.
@@ -282,6 +298,7 @@ static NSString *overviewPaneID(Pane *pane) {
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     [self buildMenus];
+    [self loadViewState];
 
     NSArray<Workspace *> *workspaces = nil;
     if (self.state) {
@@ -305,7 +322,7 @@ static NSString *overviewPaneID(Pane *pane) {
     _sidebar.strip = _strip;
     __weak SidebarController *sidebar = _sidebar;
     __weak AppDelegate *weakSelf = self;
-    _strip.changed = ^{ [sidebar reload]; [weakSelf updateWorkspaceLocation]; };
+    _strip.changed = ^{ [sidebar reload]; [weakSelf updateWorkspaceLocation]; [weakSelf workspaceViewChanged]; };
     _strip.wantsNewShell = ^(Pane *pane) { [weakSelf checkOrStartShell:pane]; };
     NSSplitViewController *split = [NSSplitViewController new];
     NSSplitViewItem *side = [NSSplitViewItem sidebarWithViewController:_sidebar];
@@ -378,7 +395,9 @@ static NSString *overviewPaneID(Pane *pane) {
 }
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
-    else if (_testingSSHRestore) printf("PASS: AppKit restored with Linux still in control, took over both panels from the Sessions menu, and forgot the detached workspace\n");
+    else if (_testingViewRestore) printf("PASS: AppKit local view-state fixture\n");
+    else if (_testingHostPane) printf("PASS: AppKit read the host list and ran SSH in the selected workspace\n");
+    else if (_testingSSHRestore) printf("PASS: AppKit restored the SSH workspace, the focused pane, widths and zoom without moving input from Linux\n");
     else if (_testingSSHWorkspace) printf("PASS: AppKit switched between local and Linux workspaces and routed pane management to Linux\n");
     else if (self.forwardedTest && self.chooseRemoteWorkspace) printf("PASS: AppKit took over the selected workspace and released both panes when Linux took it back\n");
     else if (self.forwardedTest) printf("PASS: AppKit managed Linux panes and reattached to the same shell over SSH\n");
@@ -525,6 +544,18 @@ static NSString *overviewPaneID(Pane *pane) {
 - (void)runServiceTest {
     __weak AppDelegate *weak = self;
     [self perform:@"initialize" fields:nil then:^{
+        NSString *hostConfig = NSProcessInfo.processInfo.environment[@"BAND_TEST_HOST_CONFIG"];
+        if (hostConfig.length) {
+            self->_testingHostPane = YES;
+            [self testHostPaneWithConfig:hostConfig];
+            return;
+        }
+        NSString *viewPhase = NSProcessInfo.processInfo.environment[@"BAND_TEST_VIEW_RESTORE_PHASE"];
+        if (viewPhase.length) {
+            self->_testingViewRestore = YES;
+            [self testLocalViewRestoration:viewPhase];
+            return;
+        }
         NSString *fixture = NSProcessInfo.processInfo.environment[@"BAND_TEST_SSH_WORKSPACE"];
         if (fixture.length) {
             self->_testingSSHWorkspace = YES;
@@ -576,6 +607,78 @@ static NSString *overviewPaneID(Pane *pane) {
         }];
     }];
 }
+- (void)testHostPaneWithConfig:(NSString *)config {
+    NSString *ui = [self.state stringByAppendingPathComponent:@"ui"];
+    NSDictionary *saved = @{@"version": @1, @"hosts": @[
+        @{@"id": @"fixture", @"name": @"Build fixture", @"destination": @"fixture-host",
+          @"directory": @"~/folder with 'quotes' and $cash"}
+    ]};
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:saved options:0 error:nil];
+    if (![NSFileManager.defaultManager createDirectoryAtPath:ui withIntermediateDirectories:YES attributes:nil error:nil] ||
+        ![encoded writeToFile:[ui stringByAppendingPathComponent:@"hosts.json"] atomically:YES]) {
+        [self finishSelfTest:@"Could not write the test host list"];
+        return;
+    }
+    NSArray<NSDictionary *> *hosts = BandLocalHosts(config, self.state);
+    NSDictionary *fixture = hosts.firstObject;
+    if (hosts.count != 2 || ![fixture[@"destination"] isEqualToString:@"fixture-host"] ||
+        ![hosts.lastObject[@"destination"] isEqualToString:@"mac-override"]) {
+        [self finishSelfTest:@"The saved list or macOS configuration override was ignored"];
+        return;
+    }
+    NSString *error = nil;
+    NSDictionary *duplicate = BandHostPaneRequest(fixture, [NSSet setWithObject:@"_host-fixture"], &error);
+    if (![duplicate[@"app"][@"id"] isEqualToString:@"_host-fixture_2"] ||
+        BandHostPaneRequest(@{@"destination": @"-oProxyCommand=echo"}, [NSSet set], &error)) {
+        [self finishSelfTest:@"SSH launch validation or duplicate host IDs failed"];
+        return;
+    }
+
+    Workspace *original = _primaryWorkspaces.firstObject, *workspace = _primaryWorkspaces.lastObject;
+    const NSUInteger originalCount = original.panes.count, paneCount = workspace.panes.count;
+    [self showWorkspace:workspace];
+    if (![[self.paletteEntries valueForKey:@"id"] containsObject:@"host.new"]) {
+        [self finishSelfTest:@"New Host Pane is missing from Commands"];
+        return;
+    }
+    error = [self startHostPane:fixture inWorkspace:workspace then:^(Pane *pane) {
+        [self wait:@"the SSH pane to greet its viewer" until:^BOOL {
+            TerminalView *terminal = [self->_strip cardForPane:pane].terminal;
+            for (NSString *row in terminal.screenRows) if ([row hasPrefix:@"BAND_HOST_READY"]) return terminal.live;
+            return NO;
+        } then:^{
+            if (self->_strip.focusedCard.pane == pane && [pane.kind isEqualToString:@"SSH"] &&
+                [pane.name isEqualToString:@"Build fixture"] && workspace.panes.count == paneCount + 1 &&
+                original.panes.count == originalCount) [self finishSelfTest:nil];
+            else [self finishSelfTest:@"SSH did not open in the focused workspace with the host's label"];
+        }];
+    }];
+    if (error) [self finishSelfTest:error];
+}
+- (void)setTestPaneLayout {
+    [_strip focusPane:0];
+    [self run:@"terminal.width.full"];
+    [_strip focusPane:1];
+    [self run:@"terminal.width.two-thirds"];
+    [self run:@"terminal.font.increase"];
+}
+- (BOOL)restoredTestPaneLayout:(Workspace *)workspace {
+    return self.currentWorkspace == workspace && workspace.cards.count == 2 &&
+        _strip.focusedCard.pane == workspace.panes[1] && workspace.panes[0].full &&
+        !workspace.panes[1].full && fabs(workspace.panes[1].width - 2.0 / 3) < 0.001 && BandFontZoom == 1;
+}
+- (void)testLocalViewRestoration:(NSString *)phase {
+    Workspace *workspace = _primaryWorkspaces.lastObject;
+    if ([phase isEqualToString:@"save"]) {
+        [self showWorkspace:workspace];
+        [self setTestPaneLayout];
+    }
+    if (![self restoredTestPaneLayout:workspace]) {
+        [self finishSelfTest:@"The local workspace, pane widths, focus or font zoom were not restored"];
+        return;
+    }
+    [self finishSelfTest:nil];
+}
 - (void)testEmbeddedWorkspace:(NSDictionary *)profile {
     Workspace *local = _primaryWorkspaces.firstObject;
     TerminalView *localTerminal = local.cards.firstObject.terminal;
@@ -595,13 +698,21 @@ static NSString *overviewPaneID(Pane *pane) {
         } then:^{
             Workspace *remote = [self workspaceConnectionForProfile:profile].workspace;
             TerminalView *remoteTerminal = remote.cards.firstObject.terminal;
-            NSView *heading = [table viewAtColumn:0 row:remoteRow makeIfNecessary:YES];
+            NSTableCellView *heading = (NSTableCellView *)[table viewAtColumn:0 row:remoteRow makeIfNecessary:YES];
             NSString *location = [@"SSH · " stringByAppendingString:profile[@"host"]];
-            BOOL labelled = NO;
-            for (NSView *view in heading.subviews)
-                if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue isEqualToString:location]) labelled = YES;
-            if (!labelled) {
-                [self finishSelfTest:@"The remote sidebar row did not display its SSH location"];
+            NSTextField *host = nil;
+            NSImageView *server = nil;
+            for (NSView *view in heading.subviews) {
+                if ([view isKindOfClass:NSTextField.class] && [((NSTextField *)view).stringValue isEqualToString:location])
+                    host = (NSTextField *)view;
+                if ([view.identifier isEqualToString:@"workspace-ssh-icon"] && [view isKindOfClass:NSImageView.class])
+                    server = (NSImageView *)view;
+            }
+            [heading layoutSubtreeIfNeeded];
+            if (!host || !server.image || NSMaxX(heading.textField.frame) >= NSMinX(server.frame) ||
+                NSMaxX(server.frame) >= NSMinX(host.frame) ||
+                [table rectOfRow:remoteRow].size.height != [table rectOfRow:0].size.height) {
+                [self finishSelfTest:@"The remote sidebar heading did not keep the title, icon and SSH location on one line"];
                 return;
             }
             [table selectRowIndexes:[NSIndexSet indexSetWithIndex:1] byExtendingSelection:NO];
@@ -620,6 +731,8 @@ static NSString *overviewPaneID(Pane *pane) {
             } then:^{
                 [self closeSavedPane:remote.panes.lastObject];
                 [self wait:@"the spare Linux pane to close" until:^BOOL { return remote.panes.count == 2; } then:^{
+                    const BOOL savingView = [NSProcessInfo.processInfo.environment[@"BAND_TEST_SSH_RESTORE_PHASE"] isEqualToString:@"save"];
+                    if (savingView) [self setTestPaneLayout];
                     puts("TAKEOVER READY"); fflush(stdout);
                     [self wait:@"Linux to take the panes back" until:^BOOL {
                         return [remote.cards[0].terminal.status isEqualToString:@"Open in another window"] &&
@@ -629,7 +742,7 @@ static NSString *overviewPaneID(Pane *pane) {
                             [self finishSelfTest:@"The open SSH workspace was not saved"];
                             return;
                         }
-                        if ([NSProcessInfo.processInfo.environment[@"BAND_TEST_SSH_RESTORE_PHASE"] isEqualToString:@"save"]) {
+                        if (savingView) {
                             [self finishSelfTest:nil];
                             return;
                         }
@@ -644,45 +757,74 @@ static NSString *overviewPaneID(Pane *pane) {
         }];
     }];
 }
+- (NSString *)testSidebarInputStatus:(Workspace *)workspace {
+    NSInteger row = 0;
+    for (Workspace *other in _strip.workspaces) {
+        if (other == workspace) {
+            NSTableView *table = (NSTableView *)[(NSScrollView *)_sidebar.view documentView];
+            NSView *heading = [table viewAtColumn:0 row:row makeIfNecessary:YES];
+            for (NSView *view in heading.subviews)
+                if ([view.identifier isEqualToString:@"workspace-input-status"]) return ((NSTextField *)view).stringValue;
+            return nil;
+        }
+        row += 1 + other.panes.count;
+    }
+    return nil;
+}
 - (void)testRestoreEmbeddedWorkspace:(NSDictionary *)profile {
-    Workspace *local = self.currentWorkspace;
+    Workspace *local = _primaryWorkspaces.firstObject;
     TerminalView *localTerminal = local.cards.firstObject.terminal;
     const NSUInteger localWorkspaceCount = _primaryWorkspaces.count;
     [self restoreSSHWorkspaces];
+    [self rebuildWorkspaces];
     Workspace *remote = [self workspaceConnectionForProfile:profile].workspace;
-    if (!remote || self.currentWorkspace != local || _strip.workspaces.count != localWorkspaceCount + 1 ||
+    if (!remote || self.currentWorkspace != remote || _strip.workspaces.count != localWorkspaceCount + 1 ||
         ![remote.hostLabel isEqualToString:profile[@"host"]]) {
         [self finishSelfTest:@"The saved SSH workspace did not reappear beside the local workspaces"];
         return;
     }
-    [self showWorkspace:remote];
-    [self wait:@"the restored workspace to show both terminals as attached on Linux" until:^BOOL {
-        return self.currentWorkspace == remote && remote.cards.count == 2 && localTerminal.live &&
-            [remote.cards[0].terminal.status isEqualToString:@"Open in another window"] &&
-            [remote.cards[1].terminal.status isEqualToString:@"Open in another window"];
+    [self wait:@"the restored SSH layout with input on Linux" until:^BOOL {
+        return [self restoredTestPaneLayout:remote] && localTerminal.live &&
+            [[self testSidebarInputStatus:remote] isEqualToString:@"Elsewhere"];
     } then:^{
-        [self menuNeedsUpdate:self->_sessionsMenu];
+        [[self connectionForWorkspace:remote].ssh interrupt];
+        [self wait:@"the interrupted workspace to show Offline" until:^BOOL {
+            return [[self testSidebarInputStatus:remote] isEqualToString:@"Offline"];
+        } then:^{ [self testWorkspaceInputReconnect:remote keeping:localTerminal workspaceCount:localWorkspaceCount]; }];
+    }];
+}
+- (void)testWorkspaceInputReconnect:(Workspace *)remote keeping:(TerminalView *)localTerminal workspaceCount:(NSUInteger)localWorkspaceCount {
+    [self wait:@"the reconnected workspace to show Elsewhere again" until:^BOOL {
+        return [[self testSidebarInputStatus:remote] isEqualToString:@"Elsewhere"];
+    } then:^{
+        [remote.cards.firstObject.terminal attach:YES];
+        [self wait:@"the partly controlled workspace to show Split" until:^BOOL {
+            return [[self testSidebarInputStatus:remote] isEqualToString:@"Split"];
+        } then:^{ [self testWorkspaceInputTakeover:remote keeping:localTerminal workspaceCount:localWorkspaceCount]; }];
+    }];
+}
+- (void)testWorkspaceInputTakeover:(Workspace *)remote keeping:(TerminalView *)localTerminal workspaceCount:(NSUInteger)localWorkspaceCount {
+    [self menuNeedsUpdate:_sessionsMenu];
+    [_sessionsMenu update];
+    NSInteger index = [_sessionsMenu indexOfItemWithTarget:self andAction:@selector(takeOverSSHWorkspace:)];
+    if (index < 0 || ![_sessionsMenu itemAtIndex:index].enabled) {
+        [self finishSelfTest:@"The Sessions menu did not offer to take over the remaining panel"];
+        return;
+    }
+    [_sessionsMenu performActionForItemAtIndex:index];
+    [self wait:@"the workspace under this Mac's control to show Here" until:^BOOL {
+        return [[self testSidebarInputStatus:remote] isEqualToString:@"Here"];
+    } then:^{
         [self->_sessionsMenu update];
-        NSInteger index = [self->_sessionsMenu indexOfItemWithTarget:self andAction:@selector(takeOverSSHWorkspace:)];
-        if (index < 0 || ![self->_sessionsMenu itemAtIndex:index].enabled) {
-            [self finishSelfTest:@"The Sessions menu did not offer to take over the restored panels"];
+        if ([self->_sessionsMenu itemAtIndex:index].enabled) {
+            [self finishSelfTest:@"The takeover action was still enabled after both panels came back"];
             return;
         }
-        [self->_sessionsMenu performActionForItemAtIndex:index];
-        [self wait:@"both restored panels to accept input on the Mac" until:^BOOL {
-            return remote.cards.count == 2 && remote.cards[0].terminal.live && remote.cards[1].terminal.live;
-        } then:^{
-            [self->_sessionsMenu update];
-            if ([self->_sessionsMenu itemAtIndex:index].enabled) {
-                [self finishSelfTest:@"The takeover action was still enabled after both panels came back"];
-                return;
-            }
-            [self detachSSHWorkspace:nil];
-            if (self->_strip.workspaces.count == localWorkspaceCount && localTerminal.live &&
-                !BandOpenSSHWorkspaces(self.sshWorkspaceStoreState).count)
-                [self finishSelfTest:nil];
-            else [self finishSelfTest:@"An explicitly detached SSH workspace was still saved"];
-        }];
+        [self detachSSHWorkspace:nil];
+        if (self->_strip.workspaces.count == localWorkspaceCount && localTerminal.live &&
+            !BandOpenSSHWorkspaces(self.sshWorkspaceStoreState).count)
+            [self finishSelfTest:nil];
+        else [self finishSelfTest:@"An explicitly detached SSH workspace was still saved"];
     }];
 }
 - (void)testMovePane:(Pane *)pane to:(Workspace *)destination {
@@ -853,9 +995,30 @@ static NSString *overviewPaneID(Pane *pane) {
     return nil;
 }
 - (void)runSelfTest {
-    __weak AppDelegate *weak = self;
     if (NSString *failure = [self settingsFailure]) { [self finishSelfTest:failure]; return; }
     if (NSString *failure = [self hostPanePresentationFailure]) { [self finishSelfTest:failure]; return; }
+    NSToolbarItem *toggle = nil;
+    for (NSToolbarItem *item in _window.toolbar.items)
+        if ([item.itemIdentifier isEqualToString:@"sidebar"]) toggle = item;
+    NSSplitViewController *split = (NSSplitViewController *)_window.contentViewController;
+    NSSplitViewItem *sidebar = split.splitViewItems.firstObject;
+    const BOOL wasCollapsed = sidebar.isCollapsed;
+    if (!toggle || toggle.isBordered || toggle.target != split ||
+        ![NSApp sendAction:toggle.action to:toggle.target from:toggle]) {
+        [self finishSelfTest:@"The borderless sidebar button did not send its action"];
+        return;
+    }
+    [self wait:@"the sidebar button to collapse or expand the sidebar" until:^BOOL {
+        return sidebar.isCollapsed != wasCollapsed;
+    } then:^{
+        [NSApp sendAction:toggle.action to:toggle.target from:toggle];
+        [self wait:@"the sidebar button to restore the sidebar" until:^BOOL {
+            return sidebar.isCollapsed == wasCollapsed;
+        } then:^{ [self runTerminalSelfTest]; }];
+    }];
+}
+- (void)runTerminalSelfTest {
+    __weak AppDelegate *weak = self;
     [self wait:@"the shell's prompt" until:^BOOL { return weak.testTerminal.live && [weak rowMatching:^BOOL(NSString *row) { return [row hasSuffix:@"$"]; }] >= 0; } then:^{
         // /bin/sh has no UTF-8 locale for its own line editing, so the accented
         // text is checked in a program's output and the composed text is ASCII.
@@ -893,6 +1056,8 @@ static NSString *overviewPaneID(Pane *pane) {
     _catalogAvailable = YES;
     _lastCatalog = [catalog copy];
     _primaryWorkspaces = BandWorkspacesFromCatalog(catalog, self.state, self.remoteHost, _primaryWorkspaces);
+    if (self.remoteHost)
+        for (Workspace *workspace in _primaryWorkspaces) workspace.sshState = WorkspaceSSHConnected;
     [self rebuildWorkspaces];
 }
 static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identity) {
@@ -926,13 +1091,103 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     if (connection) return connection.connected ? connection.ssh.service : nil;
     return _catalogAvailable ? _service : nil;
 }
+- (void)loadViewState {
+    if (!self.canAddSSHWorkspace || self.snapshot) return;
+    _viewStateDirectory = self.sshWorkspaceStoreState;
+    _lastViewState = BandReadViewState(_viewStateDirectory);
+    id widths = _lastViewState[@"widths"];
+    _paneWidths = [widths isKindOfClass:NSDictionary.class] ? [widths mutableCopy] : [NSMutableDictionary new];
+    id workspace = _lastViewState[@"workspace"], pane = _lastViewState[@"pane"];
+    if ([workspace isKindOfClass:NSString.class] && [workspace length] <= 512) {
+        _pendingWorkspaceKey = workspace;
+        if (BandValidSessionIdentity(pane)) _pendingPaneID = pane;
+    }
+    id zoom = _lastViewState[@"zoom"];
+    if ([zoom isKindOfClass:NSNumber.class]) {
+        const int base = BandCurrentSettings.font_size;
+        const NSInteger offset = MAX(-32, MIN(32, [zoom integerValue]));
+        BandFontZoom = MAX(10, MIN(32, base + offset)) - base;
+    }
+}
+- (NSString *)viewKeyForID:(NSString *)identity workspace:(Workspace *)workspace {
+    if (!_viewStateDirectory || !identity.length || !workspace) return nil;
+    NSDictionary *profile = [self connectionForWorkspace:workspace].ssh.profile;
+    // Namespace IDs by the SSH destination, whose temporary forward directory
+    // changes on every launch. The local state has its own view file.
+    return profile ? [NSString stringWithFormat:@"ssh\n%@\n%@\n%@", profile[@"host"], profile[@"directory"], identity] :
+        [@"local\n" stringByAppendingString:identity];
+}
+- (void)workspaceViewChanged {
+    if (_rebuildingWorkspaces || !self.currentWorkspace) return;
+    NSString *key = [self viewKeyForID:self.currentWorkspace.identity workspace:self.currentWorkspace];
+    if (_pendingWorkspaceKey && ![key isEqualToString:_pendingWorkspaceKey]) {
+        _pendingWorkspaceKey = nil;
+        _pendingPaneID = nil;
+    }
+    [self scheduleViewStateSave];
+}
+- (void)scheduleViewStateSave {
+    if (!_viewStateDirectory || _closing) return;
+    _viewStateDirty = YES;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(saveViewState) object:nil];
+    [self performSelector:@selector(saveViewState) withObject:nil afterDelay:0.15];
+}
+- (void)saveViewState {
+    if (!_viewStateDirty) return;
+    _viewStateDirty = NO;
+    Workspace *workspace = self.currentWorkspace;
+    NSString *key = _pendingWorkspaceKey ?: [self viewKeyForID:workspace.identity workspace:workspace];
+    NSString *pane = _pendingWorkspaceKey ? _pendingPaneID : _strip.focusedCard.pane.identity;
+    NSMutableDictionary *view = [@{@"version": @1, @"zoom": @(BandFontZoom), @"widths": [_paneWidths copy]} mutableCopy];
+    if (key) view[@"workspace"] = key;
+    if (key && pane) view[@"pane"] = pane;
+    if ([view isEqual:_lastViewState]) return;
+    if (BandWriteViewState(_viewStateDirectory, view)) _lastViewState = view;
+}
 - (void)rebuildWorkspaces {
     NSMutableArray<Workspace *> *workspaces = [_primaryWorkspaces mutableCopy];
     for (SSHWorkspaceConnection *connection in _sshWorkspaces)
         if (connection.workspace) [workspaces addObject:connection.workspace];
-    _strip.workspaces = workspaces;
+    Workspace *preferred = nil;
+    if (_viewStateDirectory) for (Workspace *workspace in workspaces) {
+        NSString *key = [self viewKeyForID:workspace.identity workspace:workspace];
+        if ([key isEqualToString:_pendingWorkspaceKey]) preferred = workspace;
+        for (Pane *pane in workspace.panes) {
+            id size = _paneWidths[[self viewKeyForID:pane.identity workspace:workspace]];
+            if (![size isKindOfClass:NSArray.class] || [size count] != 2 ||
+                ![size[0] isKindOfClass:NSNumber.class] || ![size[1] isKindOfClass:NSNumber.class]) continue;
+            const double width = [size[0] doubleValue];
+            if (!(width >= 0 && width <= 1)) continue;
+            pane.width = width;
+            pane.full = [size[1] boolValue];
+        }
+    }
+    _rebuildingWorkspaces = YES;
+    [_strip setWorkspaces:workspaces showing:preferred];
+    SSHWorkspaceConnection *connection = [self connectionForWorkspace:preferred];
+    if (preferred && (!connection || connection.catalog)) {
+        const NSUInteger index = [preferred.panes indexOfObjectPassingTest:^BOOL(Pane *pane, NSUInteger index, BOOL *stop) {
+            return [pane.identity isEqualToString:self->_pendingPaneID];
+        }];
+        [_strip focusPane:index == NSNotFound ? 0 : index];
+        _pendingWorkspaceKey = nil;
+        _pendingPaneID = nil;
+    } else if (_restoredSSHWorkspaces && _catalogAvailable && !preferred) {
+        _pendingWorkspaceKey = nil;
+        _pendingPaneID = nil;
+    }
+    _rebuildingWorkspaces = NO;
     if (!workspaces.count) _window.title = @"No Workspaces";
     [self updateWorkspaceLocation];
+}
+- (void)updateSSHState:(WorkspaceSSHState)state forWorkspaces:(NSArray<Workspace *> *)workspaces {
+    BOOL changed = NO;
+    for (Workspace *workspace in workspaces) {
+        if (workspace.sshState == state) continue;
+        workspace.sshState = state;
+        changed = YES;
+    }
+    if (changed) [_sidebar reload];
 }
 - (void)updateWorkspaceLocation {
     if (!_window) return;
@@ -998,6 +1253,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     if (_mutationInFlight || readAt < _lastMutation) return;
     if (!catalog) {
         _catalogAvailable = NO;
+        [self updateSSHState:WorkspaceSSHDisconnected forWorkspaces:_primaryWorkspaces];
         _primarySubtitle = [@"Disconnected · " stringByAppendingString:self.remoteHost];
         if ([error containsString:@"Permission denied"] || [error containsString:@"Host key verification failed"])
             _primarySubtitle = [@"SSH authentication required · " stringByAppendingString:self.remoteHost];
@@ -1033,6 +1289,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
         [self rememberSSHProfile:self.sshSession.profile];
     }
     if (![[self scopedCatalog:catalog] isEqual:_lastCatalog]) [self apply:catalog];
+    else [self updateSSHState:WorkspaceSSHConnected forWorkspaces:_primaryWorkspaces];
     Workspace *selectedWorkspace = _workspaceScope ? _strip.workspaces.firstObject : nil;
     if (!self.forwardedTest && !self.snapshot && selectedWorkspace.name.length &&
         ![_rememberedWorkspaceName isEqualToString:selectedWorkspace.name]) {
@@ -1045,7 +1302,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
             if (![_forwardedTerminals containsObject:pane.identity]) continue;
             [pane watch];
             TerminalView *terminal = [_strip cardForPane:pane].terminal;
-            if ([terminal.status isEqualToString:@"Connection unavailable"]) [terminal attach:NO];
+            [terminal recheckForwardedAttachment];
         }
     }
     [_forwardedTerminals removeAllObjects];
@@ -1137,12 +1394,12 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     NSString *fixture = NSProcessInfo.processInfo.environment[@"BAND_TEST_SSH_RESTORE_STATE"];
     return self.serviceTest && fixture.length ? fixture : self.state;
 }
-- (void)restoreSSHWorkspaces {
-    if (_restoredSSHWorkspaces || !self.canAddSSHWorkspace) return;
+- (BOOL)restoreSSHWorkspaces {
+    if (_restoredSSHWorkspaces || !self.canAddSSHWorkspace) return NO;
     _restoredSSHWorkspaces = YES;
     NSArray<NSDictionary *> *profiles = BandOpenSSHWorkspaces(self.sshWorkspaceStoreState);
     for (NSDictionary *profile in profiles) [self addSSHWorkspace:profile restoring:YES];
-    if (profiles.count) [self rebuildWorkspaces];
+    return profiles.count != 0;
 }
 - (SSHWorkspaceConnection *)workspaceConnectionForProfile:(NSDictionary *)profile {
     for (SSHWorkspaceConnection *connection in _sshWorkspaces) {
@@ -1207,6 +1464,8 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     if (connection.mutating || readAt < connection.lastMutation) return;
     connection.connected = catalog != nil;
     connection.error = error;
+    if (connection.workspace)
+        [self updateSSHState:(catalog ? WorkspaceSSHConnected : WorkspaceSSHDisconnected) forWorkspaces:@[connection.workspace]];
     if (!catalog) {
         if (!connection.workspace && !connection.choosing) {
             [self removeSSHWorkspace:connection];
@@ -1247,8 +1506,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     for (PaneCard *card in connection.workspace.cards) {
         if (![connection.forwarded containsObject:card.pane.identity]) continue;
         [card.pane watch];
-        if (![connection.takeover containsObject:card.pane.identity] &&
-            [card.terminal.status isEqualToString:@"Connection unavailable"]) [card.terminal attach:NO];
+        if (![connection.takeover containsObject:card.pane.identity]) [card.terminal recheckForwardedAttachment];
     }
     [connection.forwarded removeAllObjects];
     [self takeAvailablePanes:connection.workspace.cards pending:connection.takeover];
@@ -1263,6 +1521,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     connection.catalog = scoped;
     Workspace *workspace = BandWorkspacesFromCatalog(scoped, connection.ssh.service.state, connection.ssh.profile[@"host"], previous).firstObject;
     if (!workspace) { [self removeSSHWorkspace:connection]; return; }
+    workspace.sshState = connection.connected ? WorkspaceSSHConnected : WorkspaceSSHDisconnected;
     connection.workspace = workspace;
     [self rebuildWorkspaces];
     if (opening) {
@@ -1280,6 +1539,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
 }
 - (void)removeSSHWorkspace:(SSHWorkspaceConnection *)connection {
     if (!connection) return;
+    const BOOL wasSelected = connection.workspace && connection.workspace == self.currentWorkspace;
     if (connection.workspace) {
         NSMutableDictionary *profile = [connection.ssh.profile mutableCopy];
         profile[@"workspace"] = connection.identity;
@@ -1288,6 +1548,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     for (Pane *pane in connection.workspace.panes) [pane stopWatching];
     [_sshWorkspaces removeObjectIdenticalTo:connection];
     [self rebuildWorkspaces];
+    if (wasSelected) [self workspaceViewChanged];
     [connection.ssh stop];
 }
 - (void)detachSSHWorkspace:(id)sender {
@@ -1298,7 +1559,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     if (!(workspace.hostLabel.length || self.remoteHost.length) || ![self availableServiceForWorkspace:workspace]) return @[];
     NSMutableArray<PaneCard *> *targets = [NSMutableArray new];
     for (PaneCard *card in workspace.cards)
-        if ([card.terminal.status isEqualToString:@"Open in another window"]) [targets addObject:card];
+        if (card.terminal.inputOwnership == BandInputElsewhere) [targets addObject:card];
     return targets;
 }
 - (void)takeOverSSHWorkspace:(id)sender {
@@ -1553,6 +1814,79 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
         for (Pane *pane in workspace.panes) if (![before containsObject:pane]) [self->_strip showPane:pane];
     }];
 }
+- (void)newHostPane {
+    Workspace *workspace = self.currentWorkspace;
+    if (![self availableServiceForWorkspace:workspace]) return;
+    // The SSH process starts on the workspace's host, whose alias list is
+    // independent of this Mac's. The local host chooser only applies here.
+    NSArray<NSDictionary *> *hosts = workspace.hostLabel.length ? @[] : BandLocalHosts(self.configPath, self.state);
+    if (!hosts.count) {
+        [self enterSSHDestinationInWorkspace:workspace initial:@"" message:nil];
+        return;
+    }
+
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray new];
+    NSMutableDictionary<NSString *, NSDictionary *> *choices = [NSMutableDictionary new];
+    for (NSDictionary *host in hosts) {
+        NSString *key = [@"host:" stringByAppendingString:host[@"id"]];
+        choices[key] = host;
+        [entries addObject:@{@"id": key, @"title": host[@"name"], @"detail": host[@"destination"], @"keys": @""}];
+    }
+    [entries addObject:@{@"id": @"manual", @"title": @"Other SSH Host…", @"detail": @"Enter an SSH alias, hostname or user@host", @"keys": @""}];
+    if (!_palette) _palette = [CommandPalette new];
+    _showingOverview = NO;
+    [_palette showOver:_window placeholder:@"Find an SSH host" entries:entries run:^(NSString *identity) {
+        NSDictionary *host = choices[identity];
+        if (host) {
+            if (NSString *error = [self startHostPane:host inWorkspace:workspace then:nil]) [self report:error];
+        } else [self enterSSHDestinationInWorkspace:workspace initial:@"" message:nil];
+    }];
+}
+- (void)enterSSHDestinationInWorkspace:(Workspace *)workspace initial:(NSString *)initial message:(NSString *)message {
+    if (![self availableServiceForWorkspace:workspace]) {
+        if (message) [self report:message];
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = @"New Host Pane";
+    alert.informativeText = message ?: (workspace.hostLabel.length
+        ? [NSString stringWithFormat:@"SSH will start on %@.", workspace.hostLabel]
+        : @"Enter an SSH alias, hostname or user@host.");
+    NSTextField *destination = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 280, 24)];
+    destination.stringValue = initial;
+    destination.placeholderString = @"user@host";
+    [destination setAccessibilityLabel:@"SSH destination"];
+    alert.accessoryView = destination;
+    [alert addButtonWithTitle:@"Connect"]; [alert addButtonWithTitle:@"Cancel"];
+    [alert.window setInitialFirstResponder:destination];
+    [alert beginSheetModalForWindow:_window completionHandler:^(NSModalResponse response) {
+        if (response != NSAlertFirstButtonReturn) return;
+        NSString *address = [destination.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *error = [self startHostPane:@{@"destination": address} inWorkspace:workspace then:nil];
+        if (error) dispatch_async(dispatch_get_main_queue(), ^{
+            [self enterSSHDestinationInWorkspace:workspace initial:address message:error];
+        });
+    }];
+}
+- (NSString *)startHostPane:(NSDictionary *)host inWorkspace:(Workspace *)workspace then:(void (^)(Pane *))then {
+    if (![self availableServiceForWorkspace:workspace]) return @"The workspace is unavailable.";
+    NSMutableSet<NSString *> *appIDs = [NSMutableSet new];
+    for (Pane *pane in workspace.panes) if (pane.appId) [appIDs addObject:pane.appId];
+    NSString *error = nil;
+    NSMutableDictionary *request = [BandHostPaneRequest(host, appIDs, &error) mutableCopy];
+    if (!request) return error;
+    request[@"identity"] = workspace.identity;
+    NSString *appID = request[@"app"][@"id"];
+    [self perform:@"terminal.create" fields:request inWorkspace:workspace then:^{
+        for (Pane *pane in workspace.panes) {
+            if (![pane.appId isEqualToString:appID]) continue;
+            if (self.currentWorkspace == workspace) [self->_strip showPane:pane];
+            if (then) then(pane);
+            return;
+        }
+    }];
+    return nil;
+}
 - (void)newFromToolbar:(id)sender {
     if (self.state && !_strip.workspaces.count) [self newWorkspace:sender];
     else [self newPane:sender];
@@ -1694,20 +2028,23 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     [_service loadCatalogStartingLocalService:start completion:^(NSDictionary *catalog, NSString *revision, NSString *error) {
         _loadingCatalog = NO;
         if (_closing) return;
+        BOOL restored = !self.snapshot && [self restoreSSHWorkspaces];
         if (!catalog) {
             _catalogAvailable = NO;
+            if (self.remoteHost) [self updateSSHState:WorkspaceSSHDisconnected forWorkspaces:_primaryWorkspaces];
             _primarySubtitle = self.remoteHost ? [@"Disconnected · " stringByAppendingString:self.remoteHost] : @"Session unavailable";
             [self updateWorkspaceLocation];
             if (start || reconnect) [self report:error ?: @"No catalog available."];
             if (_localWatchEstablished) [self retryLocalCatalog];
-            if (!self.snapshot) [self restoreSSHWorkspaces];
+            if (restored) [self rebuildWorkspaces];
             return;
         }
         _primarySubtitle = self.remoteHost ?: @"This Mac";
         [self updateWorkspaceLocation];
         _catalogAvailable = YES;
         if (![catalog isEqual:_lastCatalog]) [self apply:catalog];
-        if (!self.snapshot) [self restoreSSHWorkspaces];
+        else if (restored) [self rebuildWorkspaces];
+        else if (self.remoteHost) [self updateSSHState:WorkspaceSSHConnected forWorkspaces:_primaryWorkspaces];
         if (reconnect) for (Workspace *workspace in _primaryWorkspaces)
             for (PaneCard *card in workspace.cards) if (!card.terminal.live) [card.terminal attach:NO];
         if (!self.remoteHost && revision.length) [self watchLocalCatalog:revision];
@@ -1754,28 +2091,34 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     return YES;
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    return @[NSToolbarToggleSidebarItemIdentifier, NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, @"sessions", @"new"];
+    return @[@"sidebar", NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarFlexibleSpaceItemIdentifier, @"sessions", @"new"];
 }
 - (NSArray<NSToolbarItemIdentifier> *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar { return [self toolbarDefaultItemIdentifiers:toolbar]; }
 - (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSToolbarItemIdentifier)identifier willBeInsertedIntoToolbar:(BOOL)flag {
+    NSImageSymbolConfiguration *symbols = [NSImageSymbolConfiguration configurationWithPointSize:14 weight:NSFontWeightRegular];
     if ([identifier isEqualToString:@"sessions"]) {
         NSMenuToolbarItem *item = [[NSMenuToolbarItem alloc] initWithItemIdentifier:identifier];
         item.label = @"Sessions";
         item.toolTip = @"Open a local or SSH session";
-        item.image = [NSImage imageWithSystemSymbolName:@"server.rack" accessibilityDescription:item.label];
-        item.showsIndicator = YES;
+        item.image = [[NSImage imageWithSystemSymbolName:@"server.rack" accessibilityDescription:item.label] imageWithSymbolConfiguration:symbols];
+        item.bordered = NO;
+        item.showsIndicator = NO;
         _sessionsMenu = [[NSMenu alloc] initWithTitle:item.label];
         _sessionsMenu.delegate = self;
         item.menu = _sessionsMenu;
         [self menuNeedsUpdate:_sessionsMenu];
         return item;
     }
-    if (![identifier isEqualToString:@"new"]) return nil;
+    const BOOL sidebar = [identifier isEqualToString:@"sidebar"];
+    if (!sidebar && ![identifier isEqualToString:@"new"]) return nil;
     NSToolbarItem *item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
-    item.image = [NSImage imageWithSystemSymbolName:@"plus" accessibilityDescription:@"New"];
-    item.label = @"New Pane"; item.toolTip = @"New pane"; item.bordered = YES;
-    item.target = self; item.action = @selector(newFromToolbar:);
-    _newToolbarItem = item;
+    item.label = sidebar ? @"Toggle Sidebar" : @"New Pane";
+    item.toolTip = sidebar ? @"Show or hide the sidebar" : @"New pane";
+    item.image = [[NSImage imageWithSystemSymbolName:(sidebar ? @"sidebar.left" : @"plus") accessibilityDescription:item.label] imageWithSymbolConfiguration:symbols];
+    item.bordered = NO;
+    item.target = sidebar ? (id)_window.contentViewController : self;
+    item.action = sidebar ? @selector(toggleSidebar:) : @selector(newFromToolbar:);
+    if (!sidebar) _newToolbarItem = item;
     return item;
 }
 // Keys as the keyboard would send them; a control character is Control with its letter.
@@ -1802,6 +2145,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
 // Quitting detaches every terminal; only disposable runtimes are stopped.
 - (void)applicationWillTerminate:(NSNotification *)notification {
     _closing = YES;
+    [self saveViewState];
     for (PaneCard *card in _strip.allCards) [card.terminal stop];
     for (SSHWorkspaceConnection *connection in _sshWorkspaces) [connection.ssh stop];
     [self.sshSession stop];

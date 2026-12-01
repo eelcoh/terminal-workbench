@@ -50,3 +50,16 @@ bool band_theme_parse(const char *text, BandTheme *theme)
     convert(&parsed, theme);
     return true;
 }
+void band_visit_configured_hosts(const char *path, BandHostVisitor visit, void *context)
+{
+    PortableConfig config;
+    PortableHosts hosts;
+    char error[256];
+    if (!path || !portable_read_full(path, true, false, &config, NULL, &hosts, error, sizeof(error))) return;
+    for (int i = 0; i < hosts.count; ++i) {
+        const PortableHost *host = &hosts.hosts[i];
+        visit(context, host->id, host->name, host->destination, host->directory);
+    }
+}
+bool band_host_id_valid(const char *identity) { return identity && portable_host_id(identity); }
+bool band_ssh_destination_valid(const char *destination) { return destination && portable_destination(destination); }

@@ -12,7 +12,7 @@
 @property NSString *socket;      // the session socket; nil until a disposable runtime exists
 @property NSString *appId;       // an app pane's ID, or nil
 @property NSString *sshDestination; // destination saved by a New Host Pane launcher
-// Its share of the strip (0: config.conf's), or the whole of it. The window's own; not saved yet.
+// Its share of the strip (0: config.conf's), or the whole of it. The window's own.
 @property double width;
 @property BOOL full;
 @property BOOL forwarded;

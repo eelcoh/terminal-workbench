@@ -55,6 +55,9 @@
 - (void)leave:(PaneCard *)card { [card.terminal stop]; [card removeFromSuperview]; [card.pane stopWatching]; }
 
 - (void)setWorkspaces:(NSArray<Workspace *> *)next {
+    [self setWorkspaces:next showing:nil];
+}
+- (void)setWorkspaces:(NSArray<Workspace *> *)next showing:(Workspace *)preferred {
     Workspace *shown = _current >= 0 ? _workspaces[_current] : nil;
     const NSInteger focused = self.focusedIndex;
     const NSPoint scrollOrigin = _scroll.contentView.bounds.origin;
@@ -84,11 +87,12 @@
     _workspaces = next;
     for (NSView *view in [_document.subviews copy]) [view removeFromSuperview];
     _current = -1;
-    const NSUInteger index = shown ? [next indexOfObjectIdenticalTo:shown] : NSNotFound;
+    Workspace *target = preferred ?: shown;
+    const NSUInteger index = target ? [next indexOfObjectIdenticalTo:target] : NSNotFound;
     if (!next.count) { if (self.changed) self.changed(); return; }
     [self showWorkspace:index == NSNotFound ? 0 : index];
     if (!self.focusedCard) [self focusPane:MAX(0, MIN(focused, NSInteger(self.cards.count) - 1))];
-    if (index != NSNotFound) {
+    if (index != NSNotFound && target == shown) {
         [_scroll.contentView scrollToPoint:[_scroll.contentView constrainBoundsRect:
             (NSRect){scrollOrigin, _scroll.contentView.bounds.size}].origin];
         [_scroll reflectScrolledClipView:_scroll.contentView];

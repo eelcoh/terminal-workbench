@@ -12,6 +12,7 @@
 //   snapshot     write the window's content to this PNG, then quit.
 @interface AppDelegate : NSObject <NSApplicationDelegate, NSToolbarDelegate, NSWindowDelegate, NSMenuDelegate, NSSearchFieldDelegate>
 @property NSString *snapshot, *state;
+@property NSString *configPath;
 @property NSString *remoteHost;
 @property SSHSession *sshSession;
 @property BOOL forwardedTest;

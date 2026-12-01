@@ -41,6 +41,9 @@ Selecting a workspace switches the panes in the same window. AppKit takes
 input ownership of the selected remote workspace's running panes and sends
 pane and workspace actions to its Linux service. Other workspaces on the
 host stay with their existing viewers. A stopped shell stays stopped.
+The sidebar shows **Here**, **Elsewhere**, or **Split** from the terminal
+attachments observed by this window. A workspace whose panes have yet to be
+opened shows **Not checked**.
 
 **Sessions → Detach SSH Workspace** removes the selected SSH workspace from
 the sidebar and leaves its shells running. Closing the local window detaches

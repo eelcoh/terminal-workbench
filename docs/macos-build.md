@@ -162,6 +162,17 @@ On macOS, `just package-install` installs **Band Preview.app** in
 `~/Applications`. Open that app for **File → Open SSH Session…**.
 `just package-install --qt` installs the Qt **Band.app**.
 `just package` still builds the Qt release archive for CI.
+Reopening the same local Band session restores its last workspace and focused
+pane, pane widths and terminal text zoom. This includes SSH workspaces in
+that window. When a pane is still attached elsewhere, its existing viewer
+keeps input.
+
+Use **File → New Host Pane** or Commands to open an SSH terminal in the
+current workspace. On the Mac, the chooser reads Band's saved hosts and
+`[host.ID]` from `config.conf`. It also accepts an SSH alias, hostname or
+`user@host` directly. For a Linux workspace, the SSH process starts on that
+workspace's host and uses its SSH settings.
+
 When macOS asks for local network access, allow **Band Preview** to reach
 SSH hosts on your network. The setting is under **System Settings →
 Privacy & Security → Local Network**.

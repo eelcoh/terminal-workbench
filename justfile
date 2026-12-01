@@ -83,10 +83,13 @@ mac-client *args: mac-client-build
 # macOS: the native client's self-tests, their window in the background: the
 # input paths on a disposable /bin/sh, then management (new, close, a stopped
 # shell, Move Here, workspaces) against a session service on a temporary
-# state folder of its own. Neither touches the owner's sessions.
+# state folder of its own, followed by view restoration and host pane tests.
+# All fixtures run outside the owner's sessions.
 mac-client-test: mac-client-build
     .local/build/mac-client/band-mac target/debug/band-session --self-test
     .local/build/mac-client/band-mac target/debug/band-session --service-test
+    python3 tests/macos_view_state_test.py .local/build/mac-client/band-mac target/debug/band-session
+    python3 tests/macos_host_pane_test.py .local/build/mac-client/band-mac target/debug/band-session
 
 # Opt-in real SSH acceptance test. The Linux runtime path must be absolute.
 mac-forwarded-session-test host runtime: mac-client-build

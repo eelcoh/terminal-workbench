@@ -2,6 +2,12 @@
 #import "Pane.h"
 #import "PaneCard.h"
 
+typedef NS_ENUM(NSInteger, WorkspaceSSHState) {
+    WorkspaceSSHConnecting,
+    WorkspaceSSHConnected,
+    WorkspaceSSHDisconnected,
+};
+
 // A workspace: its name, its panes as the catalog names them, and their cards
 // once the workspace has been shown (a card attaches when it is made).
 @interface Workspace : NSObject
@@ -9,6 +15,7 @@
 @property NSString *name;
 @property NSString *directory;   // host-side start folder; nil uses the service default
 @property NSString *hostLabel;   // SSH host for a remote workspace
+@property WorkspaceSSHState sshState;
 @property NSString *sessionState; // local socket directory, including for SSH forwards
 // The workspace's colors: its own choice, or config.conf's terminal theme.
 @property BandTheme theme;
