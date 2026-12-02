@@ -10,7 +10,7 @@ if(NOT EXISTS "${VT_ROOT}/lib/libghostty-vt.a")
     message(FATAL_ERROR "libghostty-vt is missing in ${VT_ROOT}; run `just runtime-build` first")
 endif()
 
-set(APPKIT_SOURCES main.mm AppDelegate.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm
+set(APPKIT_SOURCES main.mm AppDelegate.mm Applications.mm Commands.mm SidebarController.mm StripController.mm SessionService.mm
     HostPanes.mm SSHSession.mm SSHWorkspaceStore.mm ViewState.mm Workspace.mm Pane.mm PaneCard.mm TerminalView.mm)
 add_executable(band-mac ${APPKIT_SOURCES}
     Settings.c ../../../clients/shared/search_bridge.c)

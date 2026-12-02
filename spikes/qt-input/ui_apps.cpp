@@ -1,4 +1,5 @@
 #include "ui_apps.h"
+#include "curated_apps.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,23 +12,6 @@
 #include <QRegularExpression>
 
 namespace {
-// Curated: package names checked against Homebrew, Fedora 44 (dnf repoquery),
-// Debian and Arch (2026-11-07); empty where that manager has no package. COPR
-// projects (owner/project, package named like the app) were current then;
-// they are third-party and off until turned on in Sources.
-struct Curated {const char *id,*name,*command,*description,*section,*brew,*dnf,*apt,*pacman,*copr;};
-const Curated curated[]{
-    {"lazygit","Lazygit","lazygit","Git in the terminal: stage, commit, rebase","Development","lazygit","","lazygit","lazygit","dejan/lazygit"},
-    {"lazydocker","Lazydocker","lazydocker","Containers, images and logs","Docker/LXC/K8s","lazydocker","","","lazydocker",""},
-    {"btop","btop","btop","Processes, CPU, memory, disks and network","Dashboards","btop","btop","btop","btop",""},
-    {"htop","htop","htop","Interactive process viewer","Dashboards","htop","htop","htop","htop",""},
-    {"yazi","Yazi","yazi","File manager with previews","File Managers","yazi","","","yazi","lihaohong/yazi"},
-    {"neovim","Neovim","nvim","Editor","Editors","neovim","neovim","neovim","neovim",""},
-    {"k9s","k9s","k9s","Kubernetes clusters","Docker/LXC/K8s","k9s","k9s","","k9s",""},
-    {"tig","tig","tig","Git history browser","Development","tig","tig","tig","tig",""},
-    {"ncdu","ncdu","ncdu","Disk usage by folder","Miscellaneous","ncdu","ncdu","ncdu","ncdu",""},
-    {"gitui","GitUI","gitui","Git in the terminal, keyboard first","Development","gitui","gitui","","gitui",""},
-};
 // Homebrew's official installer, run in a visible pane (docs/apps.md).
 const QString officialInstaller=QStringLiteral("/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"");
 bool loginShell(const QString &shell) {
@@ -39,7 +23,7 @@ QString quoted(const QString &text) {return "'"+QString(text).replace("'","'\\''
 
 QList<UiApps::Catalog> UiApps::catalog(bool apple,const QString &file) {
     QList<Catalog> result;QSet<QString> ids;
-    for(const auto &c:curated){result.append({c.id,c.name,c.command,c.description,c.section,c.brew,c.dnf,c.apt,c.pacman,c.copr,true});ids.insert(c.id);}
+    for(const auto &c:band_curated_apps){result.append({c.id,c.name,c.command,c.description,c.section,c.brew,c.dnf,c.apt,c.pacman,c.copr,true});ids.insert(c.id);}
     QFile source(file);
     if(!source.open(QIODevice::ReadOnly))return result;
     for(const auto &value:QJsonDocument::fromJson(source.readAll()).object()["apps"].toArray()) {

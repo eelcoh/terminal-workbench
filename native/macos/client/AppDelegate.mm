@@ -7,6 +7,7 @@
 #import "SSHWorkspaceStore.h"
 #import "ViewState.h"
 #import "HostPanes.h"
+#import "Applications.h"
 #import "Commands.h"
 #import "Common.h"
 #include <unistd.h>
@@ -69,14 +70,14 @@
     BOOL _rebuildingWorkspaces, _viewStateDirty;
 }
 // The commands this client runs, by the ID both clients and config.conf use.
-// The rest of Band's list (Appearance, apps and the settings windows)
+// The rest of Band's list (the settings windows)
 // is not in the Mac client yet and is not offered.
 static NSArray<NSString *> *implementedCommands() {
-    return @[@"commands", @"overview", @"terminal.new", @"terminal.rename", @"workspace.new", @"workspace.rename", @"workspace.folder",
+    return @[@"commands", @"overview", @"appearance", @"terminal.new", @"terminal.rename", @"workspace.new", @"workspace.rename", @"workspace.folder",
         @"terminal.previous", @"terminal.next", @"workspace.previous", @"workspace.next",
         @"terminal.recover", @"terminal.stop", @"workspace.stop", @"session.stop", @"copy", @"paste", @"terminal.search",
         @"terminal.width.cycle", @"terminal.width.full", @"terminal.width.third", @"terminal.width.half", @"terminal.width.two-thirds",
-        @"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset", @"agent.input.next", @"agent.input.previous", @"host.new"];
+        @"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset", @"agent.input.next", @"agent.input.previous", @"host.new", @"apps"];
 }
 static BandChord chordFor(NSString *command) {
     const int index = band_command_index(command.UTF8String);
@@ -119,6 +120,7 @@ static BandChord chordFor(NSString *command) {
     [file addItem:NSMenuItem.separatorItem];
     [self item:@"terminal.new" in:file]; [self item:@"workspace.new" in:file];
     [self item:@"host.new" in:file];
+    [self item:@"apps" in:file];
     [file addItem:NSMenuItem.separatorItem];
     // Closing is not one of Band's commands yet; Command+W unless the owner bound it.
     BOOL taken = NO;
@@ -135,6 +137,8 @@ static BandChord chordFor(NSString *command) {
     [self item:@"terminal.rename" in:edit]; [self item:@"workspace.rename" in:edit];
     [self item:@"workspace.folder" in:edit];
     NSMenu *view = menu(@"View");
+    [self item:@"appearance" in:view];
+    [view addItem:NSMenuItem.separatorItem];
     for (NSString *command in @[@"terminal.width.cycle", @"terminal.width.full", @"terminal.width.third", @"terminal.width.half", @"terminal.width.two-thirds"]) [self item:command in:view];
     [view addItem:NSMenuItem.separatorItem];
     for (NSString *command in @[@"terminal.font.increase", @"terminal.font.decrease", @"terminal.font.reset"]) [self item:command in:view];
@@ -149,11 +153,12 @@ static BandChord chordFor(NSString *command) {
 - (BOOL)available:(NSString *)command {
     PaneCard *card = _strip.focusedCard;
     if ([command isEqualToString:@"overview"]) return _strip.workspaces.count > 0;
+    if ([command isEqualToString:@"appearance"]) return _viewStateDirectory && self.currentWorkspace.identity.length;
     if ([command isEqualToString:@"terminal.search"]) return card.terminal.live && !_findTerminal;
     SSHWorkspaceConnection *connection = [self connectionForWorkspace:self.currentWorkspace];
     const BOOL saved = self.state && (connection ? connection.connected : _catalogAvailable);
     if ([command isEqualToString:@"terminal.new"]) return _strip.current >= 0 && (!self.state || saved);
-    if ([command isEqualToString:@"host.new"]) return saved && _strip.current >= 0;
+    if ([command isEqualToString:@"host.new"] || [command isEqualToString:@"apps"]) return saved && _strip.current >= 0;
     if ([command isEqualToString:@"terminal.rename"]) return saved && card;
     if ([command isEqualToString:@"workspace.rename"] || [command isEqualToString:@"workspace.folder"]) return saved && _strip.current >= 0;
     if ([command isEqualToString:@"workspace.new"]) return _catalogAvailable && !self.chooseRemoteWorkspace;
@@ -170,8 +175,10 @@ static BandChord chordFor(NSString *command) {
     Workspace *workspace = self.currentWorkspace;
     if ([command isEqualToString:@"commands"]) [self openCommands];
     else if ([command isEqualToString:@"overview"]) [self openOverview];
+    else if ([command isEqualToString:@"appearance"]) [self openWorkspaceAppearance];
     else if ([command isEqualToString:@"terminal.new"]) [self newPane:nil];
     else if ([command isEqualToString:@"host.new"]) [self newHostPane];
+    else if ([command isEqualToString:@"apps"]) [self openApplications];
     else if ([command isEqualToString:@"workspace.new"]) [self newWorkspace:nil];
     else if ([command isEqualToString:@"terminal.rename"]) [self rename:@"terminal.rename" identity:card.pane.identity title:card.pane.savedName inWorkspace:workspace];
     else if ([command isEqualToString:@"terminal.search"]) [self findInTerminal:card.terminal];
@@ -309,7 +316,7 @@ static NSString *overviewPaneID(Pane *pane) {
     } else {
         Workspace *workspace = [Workspace new];
         workspace.name = @"Tools";
-        workspace.theme = BandCurrentSettings.theme;
+        workspace.inheritedTheme = workspace.theme = BandCurrentSettings.theme;
         workspace.panes = [@[[Pane new], [Pane new], [Pane new]] mutableCopy];
         workspaces = @[workspace];
     }
@@ -395,9 +402,9 @@ static NSString *overviewPaneID(Pane *pane) {
 }
 - (void)finishSelfTest:(NSString *)failure {
     if (failure) fprintf(stderr, "FAIL: %s\nscreen:\n%s\n", failure.UTF8String, [self.testTerminal.screenRows componentsJoinedByString:@"\n"].UTF8String);
-    else if (_testingViewRestore) printf("PASS: AppKit local view-state fixture\n");
-    else if (_testingHostPane) printf("PASS: AppKit read the host list and ran SSH in the selected workspace\n");
-    else if (_testingSSHRestore) printf("PASS: AppKit restored the SSH workspace, the focused pane, widths and zoom without moving input from Linux\n");
+    else if (_testingViewRestore) printf("PASS: AppKit local view state and workspace theme fixture\n");
+    else if (_testingHostPane) printf("PASS: AppKit opened the SSH host, configured app and installed catalog app in the selected workspace\n");
+    else if (_testingSSHRestore) printf("PASS: AppKit restored the SSH workspace, pane layout and theme without moving input from Linux\n");
     else if (_testingSSHWorkspace) printf("PASS: AppKit switched between local and Linux workspaces and routed pane management to Linux\n");
     else if (self.forwardedTest && self.chooseRemoteWorkspace) printf("PASS: AppKit took over the selected workspace and released both panes when Linux took it back\n");
     else if (self.forwardedTest) printf("PASS: AppKit managed Linux panes and reattached to the same shell over SSH\n");
@@ -649,11 +656,60 @@ static NSString *overviewPaneID(Pane *pane) {
         } then:^{
             if (self->_strip.focusedCard.pane == pane && [pane.kind isEqualToString:@"SSH"] &&
                 [pane.name isEqualToString:@"Build fixture"] && workspace.panes.count == paneCount + 1 &&
-                original.panes.count == originalCount) [self finishSelfTest:nil];
+                original.panes.count == originalCount) [self testConfiguredApp:config inWorkspace:workspace];
             else [self finishSelfTest:@"SSH did not open in the focused workspace with the host's label"];
         }];
     }];
     if (error) [self finishSelfTest:error];
+}
+- (void)testConfiguredApp:(NSString *)config inWorkspace:(Workspace *)workspace {
+    NSDictionary *definition = BandConfiguredApplications(config, YES).firstObject;
+    NSDictionary *linux = BandConfiguredApplications(config, NO).firstObject;
+    if (![definition[@"id"] isEqualToString:@"fixture-app"] ||
+        ![linux[@"command"] isEqualToString:@"printf BAND_APP_LINUX"] ||
+        ![[self.paletteEntries valueForKey:@"id"] containsObject:@"apps"]) {
+        [self finishSelfTest:@"Application settings or the Add Applications command are missing"];
+        return;
+    }
+    NSString *directory = [self.state stringByAppendingPathComponent:definition[@"directory"]];
+    if (![NSFileManager.defaultManager createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil]) {
+        [self finishSelfTest:@"Could not create the configured application folder"];
+        return;
+    }
+    const NSUInteger paneCount = workspace.panes.count;
+    [self chooseApplication:definition[@"id"] definition:definition inWorkspace:workspace then:^(Pane *pane) {
+        [self wait:@"the app to run its macOS command in the configured folder" until:^BOOL {
+            TerminalView *terminal = [self->_strip cardForPane:pane].terminal;
+            return terminal.live && [terminal.screenRows containsObject:@"BAND_APP_READY:Fixture app"];
+        } then:^{
+            [self->_strip focusPane:0];
+            [self chooseApplication:definition[@"id"] definition:definition inWorkspace:workspace then:^(Pane *existing) {
+                if (existing == pane && self->_strip.focusedCard.pane == pane &&
+                    [pane.name isEqualToString:@"Fixture app"] && workspace.panes.count == paneCount + 1)
+                    [self testInstalledApp:config inWorkspace:workspace];
+                else [self finishSelfTest:@"Choosing the same app did not focus its existing pane"];
+            }];
+        }];
+    }];
+}
+- (void)testInstalledApp:(NSString *)config inWorkspace:(Workspace *)workspace {
+    NSArray<NSDictionary *> *apps = BandAvailableApplications(config, YES);
+    NSDictionary *builtIn = nil;
+    NSUInteger lazygit = 0;
+    for (NSDictionary *definition in apps) {
+        if ([definition[@"id"] isEqualToString:@"btop"]) builtIn = definition;
+        if ([definition[@"id"] isEqualToString:@"lazygit"] && [definition[@"name"] isEqualToString:@"Custom Git"]) ++lazygit;
+    }
+    if (!builtIn || lazygit != 1 || [[BandAvailableApplications(config, NO) valueForKey:@"id"] containsObject:@"btop"]) {
+        [self finishSelfTest:@"The Mac catalog ignored the executable, configuration override or workspace platform"];
+        return;
+    }
+    [self chooseApplication:@"btop" definition:builtIn inWorkspace:workspace then:^(Pane *pane) {
+        [self wait:@"the catalog app to run from its discovered absolute path" until:^BOOL {
+            TerminalView *terminal = [self->_strip cardForPane:pane].terminal;
+            return terminal.live && [terminal.screenRows containsObject:@"BAND_CATALOG_READY"];
+        } then:^{ [self finishSelfTest:nil]; }];
+    }];
 }
 - (void)setTestPaneLayout {
     [_strip focusPane:0];
@@ -667,17 +723,68 @@ static NSString *overviewPaneID(Pane *pane) {
         _strip.focusedCard.pane == workspace.panes[1] && workspace.panes[0].full &&
         !workspace.panes[1].full && fabs(workspace.panes[1].width - 2.0 / 3) < 0.001 && BandFontZoom == 1;
 }
+- (BOOL)testAppearancePreviewInWorkspace:(Workspace *)workspace {
+    if (![self applyWorkspaceTheme:nil to:workspace]) return NO;
+    [self run:@"appearance"];
+    NSWindow *panel = _window.childWindows.lastObject;
+    NSSearchField *search = nil;
+    for (NSView *view in panel.contentView.subviews)
+        if ([view isKindOfClass:NSSearchField.class]) search = (NSSearchField *)view;
+    PaneCard *focused = _strip.focusedCard;
+    id<NSTextFieldDelegate> delegate = search.delegate;
+    NSTextView *editor = [NSTextView new];
+    for (int step = 0; step < 2; ++step)
+        [delegate control:search textView:editor doCommandBySelector:@selector(moveRight:)];
+    [delegate control:search textView:editor doCommandBySelector:@selector(moveDown:)];
+    if (![workspace.previewThemeID isEqualToString:@"Catppuccin Frappe"]) return NO;
+    [delegate control:search textView:editor doCommandBySelector:@selector(moveUp:)];
+    NSString *key = [self viewKeyForID:workspace.identity workspace:workspace];
+    if (![workspace.previewThemeID isEqualToString:@"Workbench Dawn"] || workspace.themeName ||
+        BandReadWorkspaceTheme(_viewStateDirectory, key) || ![_window.appearance.name isEqualToString:NSAppearanceNameAqua])
+        return NO;
+    [self rebuildWorkspaces];
+    for (PaneCard *card in workspace.cards) if (!card.theme.light) return NO;
+    [delegate control:search textView:editor doCommandBySelector:@selector(cancelOperation:)];
+    if (_palette.visible || workspace.previewThemeID || _strip.focusedCard != focused ||
+        focused.theme.light != workspace.inheritedTheme.light || BandReadWorkspaceTheme(_viewStateDirectory, key)) return NO;
+
+    [self run:@"appearance"];
+    search = nil;
+    for (NSView *view in _window.childWindows.lastObject.contentView.subviews)
+        if ([view isKindOfClass:NSSearchField.class]) search = (NSSearchField *)view;
+    search.stringValue = @"Latte";
+    [search.delegate controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:search]];
+    if (![workspace.previewThemeID isEqualToString:@"Catppuccin Latte"] || BandReadWorkspaceTheme(_viewStateDirectory, key))
+        return NO;
+    [search.delegate control:search textView:editor doCommandBySelector:@selector(insertNewline:)];
+    return !_palette.visible && !workspace.previewThemeID &&
+        [BandReadWorkspaceTheme(_viewStateDirectory, key) isEqualToString:@"Catppuccin Latte"];
+}
 - (void)testLocalViewRestoration:(NSString *)phase {
     Workspace *workspace = _primaryWorkspaces.lastObject;
-    if ([phase isEqualToString:@"save"]) {
+    const BOOL saving = [phase isEqualToString:@"save"];
+    if (saving) {
         [self showWorkspace:workspace];
         [self setTestPaneLayout];
+        if (![[self.paletteEntries valueForKey:@"id"] containsObject:@"appearance"] ||
+            ![self testAppearancePreviewInWorkspace:workspace]) {
+            [self finishSelfTest:@"The workspace theme preview, cancellation or confirmation failed"]; return;
+        }
     }
-    if (![self restoredTestPaneLayout:workspace]) {
-        [self finishSelfTest:@"The local workspace, pane widths, focus or font zoom were not restored"];
+    if (![self restoredTestPaneLayout:workspace] || ![workspace.themeName isEqualToString:@"Catppuccin Latte"] ||
+        !self->_strip.focusedCard.theme.light || ![self->_window.appearance.name isEqualToString:NSAppearanceNameAqua] ||
+        _primaryWorkspaces.firstObject.themeName) {
+        [self finishSelfTest:@"The local workspace layout or theme did not come back"];
         return;
     }
-    [self finishSelfTest:nil];
+    if (saving) { [self finishSelfTest:nil]; return; }
+    PaneCard *card = _strip.focusedCard;
+    [self wait:@"the restored themed pane to attach" until:^BOOL { return card.terminal.live; } then:^{
+        if ([self applyWorkspaceTheme:nil to:workspace] && !workspace.themeName &&
+            card == self->_strip.focusedCard && card.terminal.live && card.theme.light == workspace.inheritedTheme.light)
+            [self finishSelfTest:nil];
+        else [self finishSelfTest:@"Returning to the default theme disturbed the active pane"];
+    }];
 }
 - (void)testEmbeddedWorkspace:(NSDictionary *)profile {
     Workspace *local = _primaryWorkspaces.firstObject;
@@ -732,7 +839,10 @@ static NSString *overviewPaneID(Pane *pane) {
                 [self closeSavedPane:remote.panes.lastObject];
                 [self wait:@"the spare Linux pane to close" until:^BOOL { return remote.panes.count == 2; } then:^{
                     const BOOL savingView = [NSProcessInfo.processInfo.environment[@"BAND_TEST_SSH_RESTORE_PHASE"] isEqualToString:@"save"];
-                    if (savingView) [self setTestPaneLayout];
+                    if (savingView) {
+                        [self setTestPaneLayout];
+                        if (![self applyWorkspaceTheme:@"Dracula" to:remote]) return;
+                    }
                     puts("TAKEOVER READY"); fflush(stdout);
                     [self wait:@"Linux to take the panes back" until:^BOOL {
                         return [remote.cards[0].terminal.status isEqualToString:@"Open in another window"] &&
@@ -784,7 +894,8 @@ static NSString *overviewPaneID(Pane *pane) {
         return;
     }
     [self wait:@"the restored SSH layout with input on Linux" until:^BOOL {
-        return [self restoredTestPaneLayout:remote] && localTerminal.live &&
+        return [self restoredTestPaneLayout:remote] && localTerminal.live && [remote.themeName isEqualToString:@"Dracula"] &&
+            self->_strip.focusedCard.theme.background.r == 0x28 && !local.themeName &&
             [[self testSidebarInputStatus:remote] isEqualToString:@"Elsewhere"];
     } then:^{
         [[self connectionForWorkspace:remote].ssh interrupt];
@@ -1152,6 +1263,10 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     if (_viewStateDirectory) for (Workspace *workspace in workspaces) {
         NSString *key = [self viewKeyForID:workspace.identity workspace:workspace];
         if ([key isEqualToString:_pendingWorkspaceKey]) preferred = workspace;
+        NSString *themeName = BandReadWorkspaceTheme(_viewStateDirectory, key);
+        BandTheme theme = workspace.inheritedTheme;
+        workspace.themeName = band_built_in_theme(themeName.UTF8String, &theme) ? themeName : nil;
+        workspace.theme = theme;
         for (Pane *pane in workspace.panes) {
             id size = _paneWidths[[self viewKeyForID:pane.identity workspace:workspace]];
             if (![size isKindOfClass:NSArray.class] || [size count] != 2 ||
@@ -1179,6 +1294,55 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     _rebuildingWorkspaces = NO;
     if (!workspaces.count) _window.title = @"No Workspaces";
     [self updateWorkspaceLocation];
+}
+- (void)openWorkspaceAppearance {
+    Workspace *workspace = self.currentWorkspace;
+    if (!workspace) return;
+    NSString *defaultTitle = @"Workspace Default";
+    const BOOL usesDefault = !workspace.themeName;
+    NSMutableArray<NSDictionary *> *choices = [NSMutableArray arrayWithObject:
+        @{@"id": @"", @"title": defaultTitle, @"detail": usesDefault ? @"Current theme" : @"",
+          @"current": @(usesDefault), @"card": BandThemeCard(defaultTitle, workspace.inheritedTheme, usesDefault)}];
+    for (int i = 0; i < band_built_in_theme_count(); ++i) {
+        NSString *name = @(band_built_in_theme_name(i));
+        BandTheme theme;
+        if (!band_built_in_theme(name.UTF8String, &theme)) continue;
+        const BOOL current = [workspace.themeName isEqualToString:name];
+        NSString *detail = current ? @"Current theme" : theme.light ? @"Light theme" : @"Dark theme";
+        [choices addObject:@{@"id": name, @"title": name, @"detail": detail, @"current": @(current), @"card": BandThemeCard(name, theme, current)}];
+    }
+    if (!_palette) _palette = [CommandPalette new];
+    _showingOverview = NO;
+    __weak AppDelegate *weakSelf = self;
+    [_palette showOver:_window placeholder:@"Find a workspace theme" entries:choices preview:^(NSString *identity) {
+        [weakSelf previewWorkspaceTheme:identity in:workspace];
+    } run:^(NSString *name) {
+        AppDelegate *owner = weakSelf;
+        if (owner.currentWorkspace == workspace) [owner applyWorkspaceTheme:(name.length ? name : nil) to:workspace];
+    }];
+}
+- (void)previewWorkspaceTheme:(NSString *)identity in:(Workspace *)workspace {
+    NSString *preview = self.currentWorkspace == workspace && ![(workspace.themeName ?: @"") isEqualToString:identity] ?
+        identity : nil;
+    if (workspace.previewThemeID == preview || [workspace.previewThemeID isEqualToString:preview]) return;
+    workspace.previewThemeID = preview;
+    [_strip refreshAppearanceOfWorkspace:workspace];
+}
+- (BOOL)applyWorkspaceTheme:(NSString *)name to:(Workspace *)workspace {
+    if (![_strip.workspaces containsObject:workspace]) return NO;
+    BandTheme theme = workspace.inheritedTheme;
+    if (name && !band_built_in_theme(name.UTF8String, &theme)) return NO;
+    NSString *key = [self viewKeyForID:workspace.identity workspace:workspace];
+    NSError *error = nil;
+    if (!BandWriteWorkspaceTheme(_viewStateDirectory, key, name, &error)) {
+        [self report:error.localizedDescription ?: @"Band could not save this workspace’s theme."];
+        return NO;
+    }
+    workspace.themeName = name;
+    workspace.theme = theme;
+    workspace.previewThemeID = nil;
+    [_strip refreshAppearanceOfWorkspace:workspace];
+    return YES;
 }
 - (void)updateSSHState:(WorkspaceSSHState)state forWorkspaces:(NSArray<Workspace *> *)workspaces {
     BOOL changed = NO;
@@ -1444,7 +1608,7 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
         workspace.name = profile[@"name"];
         workspace.hostLabel = profile[@"host"];
         workspace.sessionState = ssh.service.state;
-        workspace.theme = BandCurrentSettings.theme;
+        workspace.inheritedTheme = workspace.theme = BandCurrentSettings.theme;
         workspace.panes = [NSMutableArray new];
         connection.workspace = workspace;
     }
@@ -1873,19 +2037,64 @@ static NSDictionary *catalogForWorkspace(NSDictionary *catalog, NSString *identi
     NSMutableSet<NSString *> *appIDs = [NSMutableSet new];
     for (Pane *pane in workspace.panes) if (pane.appId) [appIDs addObject:pane.appId];
     NSString *error = nil;
-    NSMutableDictionary *request = [BandHostPaneRequest(host, appIDs, &error) mutableCopy];
+    NSDictionary *request = BandHostPaneRequest(host, appIDs, &error);
     if (!request) return error;
-    request[@"identity"] = workspace.identity;
-    NSString *appID = request[@"app"][@"id"];
-    [self perform:@"terminal.create" fields:request inWorkspace:workspace then:^{
-        for (Pane *pane in workspace.panes) {
-            if (![pane.appId isEqualToString:appID]) continue;
-            if (self.currentWorkspace == workspace) [self->_strip showPane:pane];
-            if (then) then(pane);
-            return;
-        }
-    }];
+    [self createAppPane:request[@"app"] title:request[@"title"] inWorkspace:workspace then:then];
     return nil;
+}
+- (Pane *)appPane:(NSString *)identity inWorkspace:(Workspace *)workspace {
+    for (Pane *pane in workspace.panes) if ([pane.appId isEqualToString:identity]) return pane;
+    return nil;
+}
+- (void)createAppPane:(NSDictionary *)app title:(NSString *)title inWorkspace:(Workspace *)workspace then:(void (^)(Pane *))then {
+    NSDictionary *fields = @{@"identity": workspace.identity, @"title": title, @"app": app};
+    [self perform:@"terminal.create" fields:fields inWorkspace:workspace then:^{
+        Pane *pane = [self appPane:app[@"id"] inWorkspace:workspace];
+        if (!pane) return;
+        if (self.currentWorkspace == workspace) [self->_strip showPane:pane];
+        if (then) then(pane);
+    }];
+}
+- (void)chooseApplication:(NSString *)identity definition:(NSDictionary *)definition inWorkspace:(Workspace *)workspace then:(void (^)(Pane *))then {
+    if (![self availableServiceForWorkspace:workspace]) return;
+    Pane *existing = [self appPane:identity inWorkspace:workspace];
+    if (existing) {
+        if (self.currentWorkspace == workspace) [_strip showPane:existing];
+        if (then) then(existing);
+        return;
+    }
+    if (!definition) return;
+    NSMutableDictionary *app = [@{@"id": identity, @"command": definition[@"command"]} mutableCopy];
+    if ([definition[@"directory"] length]) app[@"directory"] = definition[@"directory"];
+    [self createAppPane:app title:definition[@"name"] inWorkspace:workspace then:then];
+}
+- (void)openApplications {
+    Workspace *workspace = self.currentWorkspace;
+    if (![self availableServiceForWorkspace:workspace]) return;
+    NSArray<NSDictionary *> *definitions = BandAvailableApplications(self.configPath, !workspace.hostLabel.length);
+    NSMutableDictionary<NSString *, NSDictionary *> *choices = [NSMutableDictionary new];
+    NSMutableArray<NSDictionary *> *entries = [NSMutableArray new];
+    for (NSDictionary *definition in definitions) {
+        NSString *identity = definition[@"id"];
+        choices[identity] = definition;
+        Pane *existing = [self appPane:identity inWorkspace:workspace];
+        NSString *detail = existing ? @"Open pane" : (definition[@"detail"] ?: definition[@"directory"]);
+        [entries addObject:@{@"id": identity, @"title": existing ? existing.name : definition[@"name"], @"detail": detail, @"keys": @""}];
+    }
+    for (Pane *pane in workspace.panes) {
+        if (!pane.appId.length || [pane.appId hasPrefix:@"_"] || choices[pane.appId]) continue;
+        [entries addObject:@{@"id": pane.appId, @"title": pane.name, @"detail": @"Open pane", @"keys": @""}];
+    }
+    if (!entries.count) {
+        [self report:@"Add a terminal app to config.conf with an [app.ID] section and a command."];
+        return;
+    }
+    if (!_palette) _palette = [CommandPalette new];
+    _showingOverview = NO;
+    NSString *placeholder = workspace.hostLabel.length ? [NSString stringWithFormat:@"Find an app on %@", workspace.hostLabel] : @"Find a terminal app";
+    [_palette showOver:_window placeholder:placeholder entries:entries run:^(NSString *identity) {
+        [self chooseApplication:identity definition:choices[identity] inWorkspace:workspace then:nil];
+    }];
 }
 - (void)newFromToolbar:(id)sender {
     if (self.state && !_strip.workspaces.count) [self newWorkspace:sender];

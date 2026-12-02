@@ -14,6 +14,7 @@
 // The user asked for a new shell in a stopped pane.
 @property(copy) void (^wantsNewShell)(Pane *pane);
 - (void)showWorkspace:(NSInteger)index;
+- (void)refreshAppearanceOfWorkspace:(Workspace *)workspace;
 // Lay the cards out again (a pane's width changed).
 - (void)arrange;
 - (void)focusPane:(NSInteger)index;

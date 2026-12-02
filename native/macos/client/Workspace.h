@@ -19,6 +19,10 @@ typedef NS_ENUM(NSInteger, WorkspaceSSHState) {
 @property NSString *sessionState; // local socket directory, including for SSH forwards
 // The workspace's colors: its own choice, or config.conf's terminal theme.
 @property BandTheme theme;
+@property BandTheme inheritedTheme;
+@property NSString *themeName;    // the local AppKit override, if any
+@property(copy) NSString *previewThemeID; // nil uses the saved choice, empty previews the default
+@property(readonly) BandTheme displayedTheme;
 @property NSMutableArray<Pane *> *panes;
 @property NSMutableArray<PaneCard *> *cards;
 @end

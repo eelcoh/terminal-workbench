@@ -46,7 +46,7 @@
 - (void)viewDidLayout { [super viewDidLayout]; [self arrange]; }
 - (PaneCard *)cardFor:(Pane *)pane in:(Workspace *)workspace {
     PaneCard *card = [[PaneCard alloc] initWithPane:pane];
-    card.theme = workspace.theme;
+    card.theme = workspace.displayedTheme;
     card.terminal.owner = self;
     return card;
 }
@@ -74,11 +74,12 @@
             if (!hasMovedCard) continue;
         }
         NSMutableArray<PaneCard *> *kept = [NSMutableArray new];
+        const BandTheme theme = workspace.displayedTheme;
         for (Pane *pane in workspace.panes) {
             NSValue *key = [NSValue valueWithNonretainedObject:pane];
             PaneCard *card = cards[key] ?: [self cardFor:pane in:workspace];
             [cards removeObjectForKey:key];
-            card.theme = workspace.theme;
+            card.theme = theme;
             [kept addObject:card];
         }
         workspace.cards = kept;
@@ -109,16 +110,23 @@
         for (Pane *pane in workspace.panes) [workspace.cards addObject:[self cardFor:pane in:workspace]];
     }
     for (PaneCard *card in workspace.cards) [_document addSubview:card];
-    // The ground under the cards is a step from the workspace's background
-    // (darker on dark themes, the surface tone on light ones), and the window
-    // is light or dark with it.
-    const BandTheme theme = workspace.theme;
-    _scroll.backgroundColor = theme.light ? mix(theme.background, theme.foreground, 0.035) : mix(theme.background, BandRgb{0, 0, 0}, 0.3);
-    self.view.window.appearance = [NSAppearance appearanceNamed:theme.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+    [self applyWorkspaceBackground:workspace.displayedTheme];
     [self arrange];
     [_scroll.contentView scrollToPoint:NSZeroPoint];
     self.view.window.title = workspace.name;
     if (self.changed) self.changed();
+}
+- (void)refreshAppearanceOfWorkspace:(Workspace *)workspace {
+    const BandTheme theme = workspace.displayedTheme;
+    for (PaneCard *card in workspace.cards) card.theme = theme;
+    if (_current >= 0 && self.workspaces[_current] == workspace) [self applyWorkspaceBackground:theme];
+}
+- (void)applyWorkspaceBackground:(BandTheme)theme {
+    // The ground under the cards is a step from the workspace's background
+    // (darker on dark themes, the surface tone on light ones), and the window
+    // is light or dark with it.
+    _scroll.backgroundColor = theme.light ? mix(theme.background, theme.foreground, 0.035) : mix(theme.background, BandRgb{0, 0, 0}, 0.3);
+    self.view.window.appearance = [NSAppearance appearanceNamed:theme.light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
 }
 - (void)addPane {
     if (_current < 0) return;

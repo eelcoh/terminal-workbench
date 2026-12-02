@@ -50,6 +50,23 @@ bool band_theme_parse(const char *text, BandTheme *theme)
     convert(&parsed, theme);
     return true;
 }
+int band_built_in_theme_count(void) { return THEME_CATALOG_COUNT; }
+const char *band_built_in_theme_name(int index)
+{
+    return index >= 0 && index < THEME_CATALOG_COUNT ? theme_catalog_name(index) : NULL;
+}
+bool band_built_in_theme(const char *name, BandTheme *theme)
+{
+    if (!name) return false;
+    for (int i = 0; i < THEME_CATALOG_COUNT; ++i) {
+        if (strcmp(name, theme_catalog_name(i))) continue;
+        if (i >= 2) return band_theme_parse(theme_bundled_sources[i - 2], theme);
+        const Theme preset = theme_preset(i == 1);
+        convert(&preset, theme);
+        return true;
+    }
+    return false;
+}
 void band_visit_configured_hosts(const char *path, BandHostVisitor visit, void *context)
 {
     PortableConfig config;
@@ -63,3 +80,18 @@ void band_visit_configured_hosts(const char *path, BandHostVisitor visit, void *
 }
 bool band_host_id_valid(const char *identity) { return identity && portable_host_id(identity); }
 bool band_ssh_destination_valid(const char *destination) { return destination && portable_destination(destination); }
+void band_visit_configured_apps(const char *path, bool apple, BandAppVisitor visit, void *context)
+{
+    if (!path) return;
+    PortableConfig config;
+    PortableApps *apps = calloc(1, sizeof(*apps));
+    if (!apps) return;
+    char error[256];
+    if (portable_read_full(path, apple, false, &config, apps, NULL, error, sizeof(error))) {
+        for (int i = 0; i < apps->count; ++i) {
+            const PortableApp *app = &apps->apps[i];
+            visit(context, app->id, app->name, app->command, app->directory);
+        }
+    }
+    free(apps);
+}

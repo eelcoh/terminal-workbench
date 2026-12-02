@@ -173,6 +173,18 @@ current workspace. On the Mac, the chooser reads Band's saved hosts and
 `user@host` directly. For a Linux workspace, the SSH process starts on that
 workspace's host and uses its SSH settings.
 
+Use **File → Add Applications** or Commands to open terminal apps defined in
+`[app.ID]` sections of `config.conf`. The chooser uses the macOS or Linux
+overrides for the current workspace's host. Picking an app already in the
+workspace focuses its existing pane. For a local workspace, the chooser
+also offers Band’s curated apps found on the app's PATH or in standard
+Homebrew and MacPorts locations.
+
+Use **View → Change Appearance** to select a built-in terminal theme for the
+current workspace. Band Preview saves this choice on the Mac, including for
+SSH workspaces in that window. **Use Workspace Default** restores the
+configured or inherited theme.
+
 When macOS asks for local network access, allow **Band Preview** to reach
 SSH hosts on your network. The setting is under **System Settings →
 Privacy & Security → Local Network**.

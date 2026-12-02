@@ -6,6 +6,12 @@
 #include <unistd.h>
 
 @implementation Workspace
+- (BandTheme)displayedTheme {
+    if (!self.previewThemeID) return self.theme;
+    BandTheme theme = self.inheritedTheme;
+    band_built_in_theme(self.previewThemeID.UTF8String, &theme);
+    return theme;
+}
 @end
 
 // A workspace's own theme, as the Qt client's Appearance saved it
@@ -59,7 +65,8 @@ NSArray<Workspace *> *BandWorkspacesFromCatalog(NSDictionary *catalog, NSString 
         workspace.hostLabel = host;
         workspace.name = [entry[@"name"] isKindOfClass:NSString.class] ? entry[@"name"] : @"Workspace";
         workspace.directory = [entry[@"directory"] isKindOfClass:NSString.class] ? entry[@"directory"] : nil;
-        workspace.theme = forwarded ? BandCurrentSettings.theme : savedTheme(state, identity);
+        workspace.inheritedTheme = forwarded ? BandCurrentSettings.theme : savedTheme(state, identity);
+        workspace.theme = workspace.inheritedTheme;
         NSMutableArray<Pane *> *panes = [NSMutableArray new];
         NSArray *terminals = [entry[@"terminals"] isKindOfClass:NSArray.class] ? entry[@"terminals"] : @[];
         for (NSDictionary *terminal in terminals) {

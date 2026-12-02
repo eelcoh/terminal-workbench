@@ -157,7 +157,8 @@ NSNotificationName const PaneFactsChanged = @"PaneFactsChanged";
             return self.savedName;
         return self.sshDestination ?: hostID;
     }
-    NSString *name = self.appId ?: self.agent.length ? self.agent : _process;
+    if (self.appId) return self.savedName.length ? self.savedName : self.appId;
+    NSString *name = self.agent.length ? self.agent : _process;
     return name.length ? name : (self.savedName ?: @"Terminal");
 }
 - (NSString *)folder {
